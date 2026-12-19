@@ -3,18 +3,20 @@
 Run:  python src/gui.py        (or double-click launch_gui.bat)
 
 Pages:
-  Dashboard       headline KPIs + the report's key charts, read from results/
+  Dashboard       headline KPIs + charts drawn live from results/ data
   Analyze Flow    pick a real test flow and watch the 5-model committee vote,
                   with the fused score against the tuned threshold - the
                   detector itself, running in-process from results/models/
-  Performance     every model's binary metrics + multiclass family results
-  Error Analysis  where the missed attacks and false alarms sit, and what
-                  they mean for a security analyst
+  Charts          on-demand matplotlib figures (zoom/pan/save toolbar);
+                  ROC and PR re-score the test set on first use (~30 s)
+  Tables          on-demand browser for every CSV/JSON the run produced
+  Error Analysis  missed attacks / false alarms by family, drawn live
   Run Pipeline    launch pipeline stages and watch the console
   About           project, team, reproduce command, documents
 
-Only stdlib tkinter, pandas and the project's own modules are used, so every
-line can be explained at the viva.
+Charts are generated in the GUI with matplotlib's TkAgg backend - no static
+images. Only stdlib tkinter, pandas, matplotlib and the project's own
+modules are used, so every line can be explained at the viva.
 """
 
 import json
@@ -26,23 +28,33 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import ttk
 
+# TkAgg must be selected before pyplot is imported anywhere in the process.
+import matplotlib
+
+matplotlib.use("TkAgg")
+from matplotlib.backends.backend_tkagg import (
+    FigureCanvasTkAgg,
+    NavigationToolbar2Tk,
+)
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import numpy as np
 import pandas as pd
 
 import committee
 import demo
+import gui_charts
 from config import (
     CAT_COLS,
-    CHARTS_DIR,
     DROP_COLS,
     METRICS_DIR,
     RESULTS,
     ROOT,
+    TABLES_DIR,
     TEST_CSV,
 )
-
-FIGURES_DIR = RESULTS / "figures"
+from models import model_scores
 
 # ---------------------------------------------------------------- theme ----
 BG, PANEL, EDGE = "#0d1420", "#131c2b", "#22304a"
@@ -54,7 +66,8 @@ FONT = "Segoe UI"
 PAGES = [
     "Dashboard",
     "Analyze Flow",
-    "Performance",
+    "Charts",
+    "Tables",
     "Error Analysis",
     "Run Pipeline",
     "About",
@@ -63,7 +76,8 @@ PAGES = [
 PAGE_SUBS = {
     "Dashboard": "Headline results measured on the held-out test set",
     "Analyze Flow": "Run the trained committee on real UNSW-NB15 test flows",
-    "Performance": "Binary metrics for all 7 approaches + attack families",
+    "Charts": "Generate any figure live from the results data",
+    "Tables": "Browse every metric table the experiment produced",
     "Error Analysis": "Missed attacks and false alarms, by family and votes",
     "Run Pipeline": "Start pipeline stages and watch the console",
     "About": "Project, team, reproducibility and documents",
@@ -127,6 +141,8 @@ RUN_COMMANDS = [
     ),
 ]
 
+MAX_TABLE_ROWS = 500  # Treeview stays responsive; note shows the true count
+
 
 def load_json(path, default=None):
     """Read a JSON file, returning default when it does not exist yet."""
@@ -153,6 +169,20 @@ class Detector:
         self.models = None
         self.threshold = 0.5
 
+    def _load(self):
+        """Do the actual loading; raises on any failure."""
+        test = pd.read_csv(TEST_CSV)
+        num_cols = [c for c in test.columns if c not in DROP_COLS + CAT_COLS]
+        pre, models, threshold = committee.load_committee()
+        self.test, self.num_cols = test, num_cols
+        self.pre, self.models, self.threshold = pre, models, threshold
+        self.state = "ready"
+
+    def load(self):
+        """Synchronous load for worker threads; no-op if already ready."""
+        if self.state != "ready":
+            self._load()
+
     def load_async(self, on_done):
         """Load committee + test CSV in a thread; call on_done() when finished."""
         if self.state in ("loading", "ready"):
@@ -163,12 +193,7 @@ class Detector:
         def worker():
             """Do the slow I/O off the UI thread, then report the outcome."""
             try:
-                test = pd.read_csv(TEST_CSV)
-                num_cols = [c for c in test.columns if c not in DROP_COLS + CAT_COLS]
-                pre, models, threshold = committee.load_committee()
-                self.test, self.num_cols = test, num_cols
-                self.pre, self.models, self.threshold = pre, models, threshold
-                self.state = "ready"
+                self._load()
             except Exception as exc:  # noqa: BLE001 - any load failure
                 # (missing CSV, missing models, corrupt joblib) must reach
                 # the UI as a readable message, not crash the app.
@@ -216,7 +241,7 @@ class App(tk.Tk):
         self.configure(bg=BG)
         self.detector = Detector()
         self.rng = random.Random(42)
-        self._imgs = []  # keep PhotoImage references alive
+        self._scores = None  # cached test-set scores for ROC/PR charts
         self._style()
         self._build_chrome()
         self.show_page("Dashboard")
@@ -238,6 +263,7 @@ class App(tk.Tk):
         )
         s.configure("Treeview.Heading", background=EDGE, foreground=TEXT)
         s.configure("TButton", background=PANEL, foreground=TEXT, padding=6)
+        s.configure("TCombobox", fieldbackground=PANEL, background=PANEL)
         s.map("TButton", background=[("active", EDGE)])
 
     def _build_chrome(self):
@@ -338,46 +364,19 @@ class App(tk.Tk):
         tk.Label(box, text=value, bg=PANEL, fg=ACCENT, font=(FONT, 20, "bold")).pack(
             anchor="w", padx=12
         )
-        if sub:
-            tk.Label(box, text=sub, bg=PANEL, fg=MUTED, font=(FONT, 8)).pack(
-                anchor="w", padx=12, pady=(0, 10)
-            )
-        else:
-            tk.Label(box, text=" ", bg=PANEL, font=(FONT, 8)).pack()
+        tk.Label(box, text=sub or " ", bg=PANEL, fg=MUTED, font=(FONT, 8)).pack(
+            anchor="w", padx=12, pady=(0, 10)
+        )
         return box
 
-    def photo(self, path, max_w=520, max_h=340):
-        """Load a PNG as a PhotoImage, downscaled to fit; None if missing."""
-        try:
-            from PIL import Image, ImageTk
-        except ImportError:
-            return None
-        p = Path(path)
-        if not p.exists():
-            return None
-        im = Image.open(p)
-        im.thumbnail((max_w, max_h))
-        photo = ImageTk.PhotoImage(im)
-        self._imgs.append(photo)  # keep a reference or Tk drops it
-        return photo
-
-    def chart_label(self, parent, path, caption, max_w=520, max_h=340):
-        """Show one chart image with a caption, or a 'missing' note."""
-        photo = self.photo(path, max_w, max_h)
-        if photo is None:
-            tk.Label(
-                parent,
-                text=f"{caption}\n(chart not generated yet)",
-                bg=PANEL,
-                fg=MUTED,
-                font=(FONT, 9),
-                justify="left",
-            ).pack(anchor="w", pady=6)
-            return
-        tk.Label(parent, image=photo, bg=PANEL).pack(anchor="w", pady=(4, 0))
-        tk.Label(parent, text=caption, bg=PANEL, fg=MUTED, font=(FONT, 8)).pack(
-            anchor="w"
-        )
+    def embed_chart(self, parent, fig):
+        """Draw a matplotlib Figure into a Tk frame with zoom/pan/save bar."""
+        for child in parent.winfo_children():
+            child.destroy()
+        canvas = FigureCanvasTkAgg(fig, master=parent)
+        toolbar = NavigationToolbar2Tk(canvas, parent)
+        toolbar.update()
+        canvas.get_tk_widget().pack(fill="both", expand=True)
 
     def open_path(self, path):
         """Open a file/folder with the OS default handler."""
@@ -394,9 +393,32 @@ class App(tk.Tk):
         self.h_sub.configure(text=text)
         self.after(4000, lambda: self.show_page(self.h_title.cget("text")))
 
+    # ------------------------------------------------ score provider ------
+    def _score_fn(self):
+        """Return cached per-model + fused scores on the whole test set.
+
+        Runs inside a worker thread for the heavy charts. First call loads
+        the committee (if needed) and scores 82,332 flows through all five
+        models - about 30 s, mostly k-NN. The result is cached.
+        """
+        if self._scores is not None:
+            return self._scores
+        self.detector.load()  # sync; raises with a readable message
+        det = self.detector
+        X = det.pre.transform(det.test[CAT_COLS + det.num_cols]).astype(np.float32)
+        scores = {name: model_scores(model, X) for name, model in det.models.items()}
+        fused = np.mean(list(scores.values()), axis=0)
+        self._scores = {
+            "y": det.test["label"].astype(int).to_numpy(),
+            "scores": scores,
+            "fused": fused,
+            "threshold": det.threshold,
+        }
+        return self._scores
+
     # -------------------------------------------------------- pages ------
     def page_dashboard(self):
-        """KPI tiles + the three figures the report relies on."""
+        """KPI tiles + two charts generated live from results/ data."""
         wrap = tk.Frame(self.page, bg=BG)
         wrap.pack(fill="both", expand=True)
 
@@ -435,44 +457,78 @@ class App(tk.Tk):
             ]
         ):
             self.kpi(kpis, lab, val, sub).grid(
-                row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0)
+                row=0,
+                column=i,
+                sticky="nsew",
+                padx=(0 if i == 0 else 8, 0),
             )
             kpis.columnconfigure(i, weight=1)
 
         cols = tk.Frame(wrap, bg=BG)
         cols.pack(fill="both", expand=True)
-        for i, (fname, cap) in enumerate(
+        for i, (key, title) in enumerate(
             [
+                ("metrics_bars", "All approaches - test metrics"),
                 (
-                    CHARTS_DIR / "roc_curves.png",
-                    (
-                        "ROC curves - score fusion (AUC 0.977) vs best single "
-                        "model Random Forest (0.982), test set"
-                    ),
-                ),
-                (
-                    CHARTS_DIR / "confusion_matrices.png",
-                    "Confusion matrices with counts - fusion @ threshold 0.55",
-                ),
-                (
-                    FIGURES_DIR / "class_distribution.png",
-                    "UNSW-NB15 label distribution - train 175,341 / test 82,332",
+                    "confusion:Score Fusion (avg)",
+                    "Confusion matrix - score fusion @ 0.55",
                 ),
             ]
         ):
-            box, body = self.card(cols, cap.split(" - ")[0])
+            box, body = self.card(cols, title)
             box.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 10, 0))
             cols.columnconfigure(i, weight=1)
-            self.chart_label(body, fname, cap, max_w=380, max_h=300)
+            self._draw_chart(body, key)
 
         tk.Label(
             wrap,
             text=f"Run metadata: {meta.get('encoded_feature_count', '?')} "
-            f"encoded features - generated {meta.get('generated_at', 'n/a')}",
+            f"encoded features - generated "
+            f"{meta.get('generated_at', 'n/a')}",
             bg=BG,
             fg=MUTED,
             font=(FONT, 9),
         ).pack(anchor="w", pady=(8, 0))
+
+    def _draw_chart(self, parent, key, on_done=None):
+        """Build a gui_charts figure in a thread, embed it when ready."""
+        busy = tk.Label(
+            parent,
+            text="drawing ...",
+            bg=PANEL,
+            fg=MUTED,
+            font=(FONT, 9),
+        )
+        busy.pack(anchor="w", pady=20)
+
+        def worker():
+            """Build the figure off the UI thread (CSV reads can take seconds)."""
+            try:
+                fig = gui_charts.build(key, self._score_fn)
+                err = None
+            except Exception as exc:  # noqa: BLE001 - show, don't crash
+                fig, err = None, exc
+            self.after(0, self._embed_result, parent, busy, fig, err, on_done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _embed_result(self, parent, busy, fig, err, on_done):
+        """Replace the 'drawing' note with the figure or the error."""
+        busy.destroy()
+        if err is not None:
+            tk.Label(
+                parent,
+                text=f"chart failed: {err}",
+                bg=PANEL,
+                fg=RED,
+                font=(FONT, 9),
+                wraplength=600,
+                justify="left",
+            ).pack(anchor="w", pady=20)
+        else:
+            self.embed_chart(parent, fig)
+        if on_done:
+            on_done()
 
     # ------------------------------------------------- analyze flow ------
     def page_analyze_flow(self):
@@ -564,14 +620,13 @@ class App(tk.Tk):
         box3.pack(fill="both", expand=True)
         self.flow_grid = tk.Frame(body3, bg=PANEL)
         self.flow_grid.pack(fill="both", expand=True)
-        self._flow_empty = tk.Label(
+        tk.Label(
             self.flow_grid,
             text="Pick a flow to inspect its features.",
             bg=PANEL,
             fg=MUTED,
             font=(FONT, 9),
-        )
-        self._flow_empty.pack(anchor="w", pady=8)
+        ).pack(anchor="w", pady=8)
 
         # ---- right: committee verdict ----
         right = tk.Frame(wrap, bg=BG)
@@ -616,6 +671,7 @@ class App(tk.Tk):
 
         self.gauge = tk.Canvas(body4, bg=PANEL, height=34, highlightthickness=0)
         self.gauge.pack(fill="x", pady=(4, 0))
+        self.gauge.bind("<Configure>", lambda _e: self._draw_gauge())
         self.gauge_text = tk.Label(
             body4,
             text="",
@@ -625,6 +681,8 @@ class App(tk.Tk):
             pady=4,
         )
         self.gauge_text.pack(fill="x")
+        self._gauge_score = None
+        self._gauge_thr = 0.5
 
         box5, body5 = self.card(right, "Ground truth", "analyst validation")
         box5.pack(fill="x")
@@ -771,18 +829,30 @@ class App(tk.Tk):
                 fg="#ffffff",
             )
 
-        # fused-score gauge with threshold marker
+        self._gauge_score = r["fused"]
+        self._gauge_thr = self.detector.threshold
+        self._draw_gauge()
+
+        self._current = (pos, r)
+        self.truth_btn.configure(state="normal")
+        self.truth_label.configure(
+            text="Decide first, then check - like a real SOC queue.",
+            fg=MUTED,
+        )
+
+    def _draw_gauge(self):
+        """Redraw the fused-score bar with the threshold marker."""
+        if self._gauge_score is None:
+            return
         g = self.gauge
         g.delete("all")
         w = max(g.winfo_width(), 300)
-        thr = self.detector.threshold
-        score = r["fused"]
+        score, thr = self._gauge_score, self._gauge_thr
         g.create_rectangle(0, 8, w, 26, fill="#0a0f18", outline=EDGE)
-        fill_w = int(w * min(score, 1.0))
         g.create_rectangle(
             0,
             8,
-            fill_w,
+            int(w * min(score, 1.0)),
             26,
             fill=RED if score >= thr else GREEN,
             outline="",
@@ -794,15 +864,9 @@ class App(tk.Tk):
         )
         self.gauge_text.configure(
             text=f"fused score {score:.3f} - "
-            f"{'above' if score >= thr else 'below'} threshold {thr:.2f}",
+            f"{'above' if score >= thr else 'below'} "
+            f"threshold {thr:.2f}",
             fg=TEXT if score >= thr else MUTED,
-        )
-
-        self._current = (pos, r)
-        self.truth_btn.configure(state="normal")
-        self.truth_label.configure(
-            text="Decide first, then check - like a real SOC queue.",
-            fg=MUTED,
         )
 
     def _reveal_truth(self):
@@ -819,119 +883,257 @@ class App(tk.Tk):
             fg=color,
         )
 
-    # ----------------------------------------------------- performance ----
-    def page_performance(self):
-        """Binary metrics table, multiclass summary and result charts."""
+    # -------------------------------------------------------- charts ------
+    def page_charts(self):
+        """Pick any figure from the dropdown and generate it live."""
         wrap = tk.Frame(self.page, bg=BG)
         wrap.pack(fill="both", expand=True)
-        wrap.columnconfigure(0, weight=3)
-        wrap.columnconfigure(1, weight=2)
 
-        left = tk.Frame(wrap, bg=BG)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
-        right = tk.Frame(wrap, bg=BG)
-        right.grid(row=0, column=1, sticky="nsew")
-
-        metrics = load_json(METRICS_DIR / "metrics_summary.json", {})
-        box, body = self.card(left, "Binary detection - official test set")
+        box, body = self.card(
+            wrap,
+            "Generate a chart",
+            "drawn live from results/ - use the toolbar to zoom or save",
+        )
         box.pack(fill="x", pady=(0, 10))
-        cols = ("model", "acc", "prec", "rec", "f1", "auc")
-        tv = ttk.Treeview(body, columns=cols, show="headings", height=8)
-        for c, h, w in [
-            ("model", "Approach", 180),
-            ("acc", "Acc", 62),
-            ("prec", "Prec", 62),
-            ("rec", "Recall", 62),
-            ("f1", "F1", 62),
-            ("auc", "AUC", 62),
-        ]:
-            tv.heading(c, text=h)
-            tv.column(c, width=w, anchor="center" if c != "model" else "w")
-        tv.tag_configure("best", background="#1d3a2f")
-        for name, m in metrics.items():
-            auc = m.get("roc_auc")
-            auc_txt = "-" if pd.isna(auc) else f"{auc:.3f}"
-            tv.insert(
-                "",
-                "end",
-                values=(
-                    name,
-                    f"{m['accuracy'] * 100:.1f}",
-                    f"{m['precision'] * 100:.1f}",
-                    f"{m['recall'] * 100:.1f}",
-                    f"{m['f1'] * 100:.1f}",
-                    auc_txt,
-                ),
-                tags=("best",) if name == "Score Fusion (avg)" else (),
-            )
-        tv.pack(fill="x")
+        ctrls = tk.Frame(body, bg=PANEL)
+        ctrls.pack(fill="x")
+        self.chart_choices = gui_charts.chart_choices()
+        self.chart_var = tk.StringVar(value=self.chart_choices[0][1])
+        cb = ttk.Combobox(
+            ctrls,
+            textvariable=self.chart_var,
+            state="readonly",
+            values=[label for _, label in self.chart_choices],
+            width=72,
+        )
+        cb.pack(side="left", padx=(0, 10))
+        tk.Button(
+            ctrls,
+            text="Generate",
+            command=self._generate_chart,
+            bg=ACCENT,
+            fg="#FFFFFF",
+            relief="flat",
+            font=(FONT, 10, "bold"),
+            padx=14,
+            pady=5,
+            cursor="hand2",
+        ).pack(side="left")
+        self.chart_status = tk.Label(ctrls, text="", bg=PANEL, fg=MUTED, font=(FONT, 9))
+        self.chart_status.pack(side="left", padx=12)
 
-        mc = load_json(METRICS_DIR / "multiclass_summary.json", {})
-        box2, body2 = self.card(left, "Multiclass - attack family (macro avg)")
-        box2.pack(fill="x", pady=(10, 0))
-        mc_models = mc.get("models", {})
-        if mc_models:
-            cols2 = ("model", "acc", "mf1")
-            tv2 = ttk.Treeview(body2, columns=cols2, show="headings", height=7)
-            for c, h, w in [
-                ("model", "Model", 180),
-                ("acc", "Acc", 90),
-                ("mf1", "Macro-F1", 90),
-            ]:
-                tv2.heading(c, text=h)
-                tv2.column(c, width=w, anchor="center" if c != "model" else "w")
-            for name, mm in mc_models.items():
-                tv2.insert(
-                    "",
-                    "end",
-                    values=(
-                        name,
-                        f"{mm.get('accuracy', 0) * 100:.1f}",
-                        f"{mm.get('macro_f1', 0):.3f}",
-                    ),
-                )
-            tv2.pack(fill="x")
+        self.chart_host = tk.Frame(wrap, bg=BG)
+        self.chart_host.pack(fill="both", expand=True, pady=(10, 0))
+        tk.Label(
+            self.chart_host,
+            text="Pick a chart and press Generate - ROC and PR curves "
+            "score all 82k test flows on first use (~30 s, then cached).",
+            bg=BG,
+            fg=MUTED,
+            font=(FONT, 10),
+        ).pack(anchor="w", pady=30)
+
+    def _generate_chart(self):
+        """Look up the selected label and draw it in a worker thread."""
+        label = self.chart_var.get()
+        key = next((k for k, lab in self.chart_choices if lab == label), None)
+        if key is None:
+            self.status("unknown chart")
+            return
+        for child in self.chart_host.winfo_children():
+            child.destroy()
+        host = tk.Frame(self.chart_host, bg=BG)
+        host.pack(fill="both", expand=True)
+        self.chart_status.configure(
+            text="scoring test set ..." if key in gui_charts.HEAVY else "drawing ...",
+            fg=ACCENT,
+        )
+
+        def worker():
+            """Build the figure off the UI thread."""
+            try:
+                fig = gui_charts.build(key, self._score_fn)
+                err = None
+            except Exception as exc:  # noqa: BLE001 - show, don't crash
+                fig, err = None, exc
+            self.after(0, self._chart_done, host, fig, err)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _chart_done(self, host, fig, err):
+        """Embed the finished figure (or the error) into the chart host."""
+        self.chart_status.configure(text="", fg=MUTED)
+        for child in host.winfo_children():
+            child.destroy()
+        if err is not None:
             tk.Label(
-                body2,
-                text="Macro-F1 averages all 10 families equally - rare "
-                "families (Worms: 44 test rows) weigh the same as "
-                "Generic (18,871).",
-                bg=PANEL,
-                fg=MUTED,
-                font=(FONT, 8),
-                wraplength=560,
+                host,
+                text=f"chart failed: {err}",
+                bg=BG,
+                fg=RED,
+                font=(FONT, 10),
+                wraplength=800,
                 justify="left",
-            ).pack(anchor="w", pady=(6, 0))
+            ).pack(anchor="w", pady=30)
         else:
-            tk.Label(
-                body2, text="run the full experiment to populate", bg=PANEL, fg=MUTED
-            ).pack(anchor="w")
+            self.embed_chart(host, fig)
 
-        self.chart_label(
-            right,
-            CHARTS_DIR / "model_comparison.png",
-            "Model comparison - accuracy / F1 / recall / ROC-AUC, test set",
-            max_w=460,
-            max_h=300,
+    # -------------------------------------------------------- tables ------
+    def page_tables(self):
+        """Pick any results table (CSV or JSON) and browse it."""
+        wrap = tk.Frame(self.page, bg=BG)
+        wrap.pack(fill="both", expand=True)
+
+        box, body = self.card(
+            wrap,
+            "Open a table",
+            "every CSV in results/tables/ and JSON in results/metrics/",
         )
-        self.chart_label(
-            right,
-            CHARTS_DIR / "threshold_curve.png",
-            "Validation F1 vs fusion threshold - chosen point 0.55",
-            max_w=460,
-            max_h=300,
+        box.pack(fill="x", pady=(0, 10))
+        ctrls = tk.Frame(body, bg=PANEL)
+        ctrls.pack(fill="x")
+        sources = sorted(TABLES_DIR.glob("*.csv")) + sorted(METRICS_DIR.glob("*.json"))
+        labels = [p.name for p in sources]
+        self.table_var = tk.StringVar(value=labels[0] if labels else "")
+        cb = ttk.Combobox(
+            ctrls,
+            textvariable=self.table_var,
+            state="readonly",
+            values=labels,
+            width=48,
         )
-        self.chart_label(
-            right,
-            CHARTS_DIR / "vote_agreement.png",
-            "How many of the 5 models agreed on each test flow",
-            max_w=460,
-            max_h=260,
+        cb.pack(side="left", padx=(0, 10))
+        tk.Button(
+            ctrls,
+            text="Load",
+            command=self._load_table,
+            bg=ACCENT,
+            fg="#FFFFFF",
+            relief="flat",
+            font=(FONT, 10, "bold"),
+            padx=14,
+            pady=5,
+            cursor="hand2",
+        ).pack(side="left")
+        self.table_status = tk.Label(ctrls, text="", bg=PANEL, fg=MUTED, font=(FONT, 9))
+        self.table_status.pack(side="left", padx=12)
+
+        self.table_host = tk.Frame(wrap, bg=BG)
+        self.table_host.pack(fill="both", expand=True, pady=(10, 0))
+        if labels:
+            self._load_table()
+
+    def _load_table(self):
+        """Parse the selected file and fill the Treeview (in a thread)."""
+        name = self.table_var.get()
+        path = next(
+            (
+                p
+                for p in list(TABLES_DIR.glob("*.csv"))
+                + list(METRICS_DIR.glob("*.json"))
+                if p.name == name
+            ),
+            None,
         )
+        if path is None:
+            self.table_status.configure(text="file not found", fg=RED)
+            return
+        self.table_status.configure(text="loading ...", fg=ACCENT)
+        for child in self.table_host.winfo_children():
+            child.destroy()
+
+        def worker():
+            """Read + flatten the file off the UI thread."""
+            try:
+                rows, cols = self._read_table(path)
+                err = None
+            except Exception as exc:  # noqa: BLE001 - show, don't crash
+                rows, cols, err = None, None, exc
+            self.after(0, self._show_table, rows, cols, err, name)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _read_table(self, path):
+        """Return (columns, rows) for a CSV or JSON results file.
+
+        CSVs become one column per field. JSON is flattened: a list of
+        records becomes rows, a dict of dicts becomes a named index, and
+        anything else becomes a two-column key/value view.
+        """
+        if path.suffix == ".csv":
+            df = pd.read_csv(path)
+            df = df.fillna("")
+            return list(df.columns), df.values.tolist()
+        data = json.loads(path.read_text())
+        return self._json_rows(data)
+
+    def _json_rows(self, data):
+        """Flatten a JSON document into (columns, rows) for the Treeview."""
+        if isinstance(data, list) and data and isinstance(data[0], dict):
+            cols = list(dict.fromkeys(k for r in data for k in r))
+            rows = [[self._cell(r.get(c)) for c in cols] for r in data]
+            return cols, rows
+        if isinstance(data, dict):
+            dicts = {k: v for k, v in data.items() if isinstance(v, dict)}
+            if dicts:
+                cols = list(dict.fromkeys(k for v in dicts.values() for k in v))
+                rows = [
+                    [name] + [self._cell(v.get(c)) for c in cols]
+                    for name, v in dicts.items()
+                ]
+                return ["approach"] + cols, rows
+            return ["key", "value"], [[k, self._cell(v)] for k, v in data.items()]
+        return ["value"], [[self._cell(data)]]
+
+    @staticmethod
+    def _cell(value):
+        """Render one JSON/CSV value as a short display string."""
+        if isinstance(value, float):
+            return f"{value:.4f}".rstrip("0").rstrip(".")
+        if isinstance(value, list) and value and isinstance(value[0], dict):
+            return f"[{len(value)} records]"
+        if isinstance(value, (dict, list)):
+            text = json.dumps(value)
+            return text if len(text) <= 60 else text[:57] + "..."
+        return "" if value is None else str(value)
+
+    def _show_table(self, rows, cols, err, name):
+        """Fill the Treeview with the parsed rows."""
+        self.table_status.configure(text="", fg=MUTED)
+        for child in self.table_host.winfo_children():
+            child.destroy()
+        if err is not None:
+            tk.Label(
+                self.table_host,
+                text=f"failed: {err}",
+                bg=BG,
+                fg=RED,
+                font=(FONT, 10),
+                wraplength=800,
+            ).pack(anchor="w", pady=20)
+            return
+        total = len(rows)
+        shown = rows[:MAX_TABLE_ROWS]
+        frame = tk.Frame(self.table_host, bg=BG)
+        frame.pack(fill="both", expand=True)
+        tv = ttk.Treeview(frame, columns=cols, show="headings")
+        for c in cols:
+            tv.heading(c, text=c)
+            tv.column(c, width=110, anchor="w", stretch=True)
+        for row in shown:
+            tv.insert("", "end", values=row)
+        sb = ttk.Scrollbar(frame, command=tv.yview)
+        tv.configure(yscrollcommand=sb.set)
+        tv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        note = f"{name}: {total:,} rows"
+        if total > MAX_TABLE_ROWS:
+            note += f" (showing first {MAX_TABLE_ROWS:,})"
+        self.table_status.configure(text=note, fg=MUTED)
 
     # ---------------------------------------------------- error analysis ---
     def page_error_analysis(self):
-        """Missed attacks / false alarms by family + vote-band table."""
+        """Missed attacks / false alarms by family + live recall chart."""
         wrap = tk.Frame(self.page, bg=BG)
         wrap.pack(fill="both", expand=True)
         wrap.columnconfigure(0, weight=2)
@@ -1004,6 +1206,12 @@ class App(tk.Tk):
         tv.tag_configure("miss", background="#3a2230")
         tv.pack(fill="both", expand=True)
 
+        chart_box, chart_body = self.card(
+            right, "Family recall", "generated from error_by_family.csv"
+        )
+        chart_box.pack(fill="x", pady=(0, 10))
+        self._draw_chart(chart_body, "error_by_family")
+
         box2, body2 = self.card(
             right,
             "What it means for an analyst",
@@ -1022,9 +1230,9 @@ class App(tk.Tk):
             "cost of 98.2% recall - at this threshold the SOC queue stays "
             "busy, which is why the threshold was tuned on validation "
             "data rather than picked by feel.\n\n"
-            "Rare families (Worms: 44 test rows, Shellcode: 378) have almost "
-            "no training support - 1 Worm and 5 Shellcodes slipped through; "
-            "this is the stated limitation, not a bug."
+            "Rare families (Worms: 44 test rows, Shellcode: 378) have "
+            "almost no training support - 1 Worm and 5 Shellcodes slipped "
+            "through; this is the stated limitation, not a bug."
         )
         tk.Label(
             body2,
@@ -1035,26 +1243,6 @@ class App(tk.Tk):
             wraplength=420,
             justify="left",
         ).pack(anchor="w", fill="both", expand=True)
-
-        bands = ea.get("vote_bands", [])
-        if bands:
-            box3, body3 = self.card(
-                self.page,
-                "Agreement vs correctness",
-                "how many models flagged each flow, and the outcome",
-            )
-            box3.pack(fill="x", pady=(10, 0))
-            for b in bands:
-                tk.Label(
-                    body3,
-                    text=f"{b['votes']}/5 votes attack: {b['records']:,} "
-                    f"flows -> {b['missed_attacks']:,} missed attacks, "
-                    f"{b['false_alarms']:,} false alarms",
-                    bg=PANEL,
-                    fg=MUTED,
-                    font=("Consolas", 8),
-                    anchor="w",
-                ).pack(anchor="w", pady=1)
 
     # -------------------------------------------------------- run ---------
     def page_run_pipeline(self):
@@ -1126,7 +1314,7 @@ class App(tk.Tk):
         self._log(f"\n$ {' '.join(cmd)}\n")
 
         def worker():
-            """Run the pipeline subprocess and stream stdout to the console."""
+            """Run the pipeline subprocess and stream stdout to console."""
             proc = subprocess.Popen(
                 cmd,
                 cwd=str(ROOT),

@@ -67,7 +67,8 @@ Secondary: `attack_cat` multiclass extension (10 families).
 │   ├── errors.py         misses/false alarms by family and vote band
 │   ├── demo.py           live voting demo on real test flows
 │   ├── make_report_figures.py  confusion matrix + PR curve for the report
-│   ├── gui.py            desktop app (tkinter)
+│   ├── gui.py            desktop app (tkinter IDS console)
+│   ├── gui_charts.py     on-demand matplotlib figures for the console
 │   └── pipeline.py       main() - runs every stage in order
 ├── results/              generated outputs (gitignored, reproducible)
 │   ├── charts/  tables/  metrics/  models/
