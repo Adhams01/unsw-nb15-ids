@@ -161,6 +161,32 @@ requirement and verified everything against the real results files:
 `submission/figures/` (confusion matrix + PR curve) and
 `results/charts/` (ROC, vote agreement).
 
+## 11. Report draft rebuilt as copy-ready document
+
+**Issue:** The draft was a skeleton with bracketed notes; the user
+wanted a correct, placeholder-consistent document to copy from
+directly.
+
+**Solution:** Rewrote the report section of `submission/build_drafts.py`
+so the draft is generated from the real results JSONs — no hand-typed
+numbers:
+
+- Consistent `⟦...⟧` placeholders (student IDs, GitHub link) + red
+  italic `[WRITE]` notes marking exactly which prose must be reworded
+- **5 real tables:** members/contributions, split class counts,
+  all-approach metrics (from `metrics_summary.json`), fusion operating
+  points 0.50/0.55/0.05 (from `threshold_tuning.json`), multiclass
+  macro-F1 per model (from `multiclass_summary.json`)
+- **5 figures embedded** in the docx (confusion matrix, ROC, PR,
+  vote agreement, class distribution) with labelled captions; note to
+  keep 3–4 for the page limit
+- Full formatted citations with DOI + index for all papers + dataset
+  paper + UNSW page
+- Structure mirrors the 4 required report elements exactly
+
+**Verified:** regenerated docx has 63 paragraphs, 5 tables, 5 images;
+every placeholder, count and DOI confirmed present.
+
 ---
 
 ## Still manual (cannot be delegated)
