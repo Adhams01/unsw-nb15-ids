@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Experiment outputs (regenerate with `python src/pipeline.py`)
+results/
+
+# Dataset - too large for git; download instructions are in README.md
+data/
+
+# Trained model artefacts (outputs, not source)
+*.joblib
+*.pkl
+
+# Submission working files (local only)
+submission/
+docs/
+presentation/
+tools/
+archive_old_code/
+
+# OS / editor noise
+Thumbs.db
+Desktop.ini
+~$*
+*.tmp
+NUL

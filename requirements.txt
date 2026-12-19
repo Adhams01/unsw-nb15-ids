@@ -1,0 +1,15 @@
+# Core machine-learning stack
+numpy==2.2.1
+pandas==2.2.3
+scikit-learn==1.6.1
+joblib==1.4.2
+matplotlib==3.10.0
+
+# Document and presentation generation
+python-docx==1.2.0
+python-pptx==1.0.2
+
+# Chart previews inside the desktop app (src/gui.py)
+Pillow==11.0.0
+
+# Python 3.13 (developed and tested on 3.13.x)

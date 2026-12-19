@@ -1,0 +1,140 @@
+"""Threshold tuning on validation data - never on the test set.
+
+The threshold is a decision we make, not something the model learns, so it
+must be chosen on data the final evaluation does not use. A validation
+split is carved from TRAINING only, a second preprocessor is fitted on the
+sub-train (reusing the first would leak validation rows into the scaling
+statistics), a fresh committee is trained there, the threshold grid is
+swept, and only then are the winning points applied once to the untouched
+test set. A bootstrap gives 95% confidence intervals for the report.
+"""
+import json
+
+import numpy as np
+import pandas as pd
+from sklearn.metrics import (accuracy_score, f1_score, precision_score,
+                             recall_score, roc_auc_score)
+from sklearn.model_selection import train_test_split
+from sklearn.compose import ColumnTransformer
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+from config import (BOOTSTRAP_N, METRICS_DIR, SAFETY_FIRST_PRECISION_FLOOR,
+                    SEED, TABLES_DIR, THRESHOLD_GRID, VAL_FRACTION)
+from features import encode_fit, encode_transform
+from metrics import binary_metrics
+from models import build_models, model_scores
+from train import fit_all
+
+
+def tune_threshold(X_train_df, y_train, cat_cols, num_cols,
+                   fused_score_test, y_test):
+    """Sweep the fusion threshold on validation; apply winners to test.
+
+    Parameters
+    ----------
+    X_train_df : pandas.DataFrame
+        Raw training features (pre-encoding).
+    y_train : pandas.Series
+        Binary training labels.
+    cat_cols, num_cols : list[str]
+        Column groups for the second preprocessor.
+    fused_score_test, y_test : ndarray, Series
+        Test-set fused score and labels (scored exactly once).
+
+    Returns
+    -------
+    dict
+        Full tuning record written to results/metrics/threshold_tuning.json;
+        also returns the recommended threshold float.
+    """
+    idx_tr, idx_val = train_test_split(
+        np.arange(len(X_train_df)), test_size=VAL_FRACTION,
+        random_state=SEED, stratify=y_train)
+
+    pre_val = ColumnTransformer([
+        ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False),
+         cat_cols),
+        ("num", StandardScaler(), num_cols),
+    ])
+    Xtr_sub = encode_fit(pre_val, X_train_df.iloc[idx_tr])
+    Xval = encode_transform(pre_val, X_train_df.iloc[idx_val])
+    ytr_sub, yval = y_train.iloc[idx_tr], y_train.iloc[idx_val]
+    print(f"tuning split: train {Xtr_sub.shape[0]:,} / "
+          f"validation {Xval.shape[0]:,}")
+
+    val_models = fit_all(build_models(), Xtr_sub, ytr_sub)
+    val_fused = np.vstack(
+        [model_scores(m, Xval) for m in val_models.values()]).mean(axis=0)
+
+    sweep = [{"threshold": float(t),
+              "precision": precision_score(yval, (val_fused >= t).astype(int)),
+              "recall": recall_score(yval, (val_fused >= t).astype(int)),
+              "f1": f1_score(yval, (val_fused >= t).astype(int)),
+              "accuracy": accuracy_score(yval, (val_fused >= t).astype(int))}
+             for t in THRESHOLD_GRID]
+    sweep_df = pd.DataFrame(sweep)
+    sweep_df.to_csv(TABLES_DIR / "threshold_sweep_validation.csv", index=False)
+
+    best_f1 = sweep_df.loc[sweep_df["f1"].idxmax()]
+    # safety-first point: highest recall keeping validation precision above
+    # the floor - a second operating point for a SOC that must not miss attacks
+    safe = sweep_df[sweep_df["precision"] >= SAFETY_FIRST_PRECISION_FLOOR]
+    best_safe = (safe.loc[safe["recall"].idxmax()] if len(safe)
+                 else best_f1)
+    rec_thr = float(best_f1["threshold"])
+
+    print(f"validation best-F1 threshold      : {rec_thr:.2f} "
+          f"(F1 {best_f1['f1']:.4f})")
+    print(f"validation safety-first threshold : "
+          f"{best_safe['threshold']:.2f} (F1 {best_safe['f1']:.4f})")
+
+    operating = {
+        "default_0.50": binary_metrics(y_test, (fused_score_test >= 0.5)
+                                       .astype(int), fused_score_test),
+        f"tuned_f1_{rec_thr:.2f}": binary_metrics(
+            y_test, (fused_score_test >= rec_thr).astype(int),
+            fused_score_test),
+        f"safety_first_{best_safe['threshold']:.2f}": binary_metrics(
+            y_test, (fused_score_test >= best_safe["threshold"]).astype(int),
+            fused_score_test),
+    }
+
+    ci = bootstrap_ci(y_test, fused_score_test, rec_thr)
+    print("bootstrap 95% CI @ recommended point:",
+          {k: [round(a, 4), round(b, 4)] for k, (a, b) in ci.items()})
+
+    record = {
+        "validation_rows": int(len(yval)),
+        "train_rows_for_tuning": int(len(ytr_sub)),
+        "grid": [float(t) for t in THRESHOLD_GRID],
+        "best_f1": {k: float(v) for k, v in best_f1.items()},
+        "safety_first_precision_floor": SAFETY_FIRST_PRECISION_FLOOR,
+        "safety_first": {k: float(v) for k, v in best_safe.items()},
+        "test_operating_points": operating,
+        "recommended_threshold": rec_thr,
+        "bootstrap_ci_95": ci,
+        "bootstrap_resamples": BOOTSTRAP_N,
+    }
+    with open(METRICS_DIR / "threshold_tuning.json", "w") as f:
+        json.dump(record, f, indent=2)
+    return record, sweep_df, rec_thr, operating
+
+
+def bootstrap_ci(y_test, score, threshold, n=BOOTSTRAP_N):
+    """95% percentile CI for F1/recall/precision/AUC at one threshold.
+
+    Resamples the test set with replacement so the report can quote a range
+    instead of a bare point estimate.
+    """
+    pred = (score >= threshold).astype(int)
+    rng = np.random.RandomState(SEED)
+    boot = {"f1": [], "recall": [], "precision": [], "roc_auc": []}
+    for _ in range(n):
+        b = rng.randint(0, len(y_test), len(y_test))
+        yb, pb, sb = y_test.iloc[b].values, pred[b], score[b]
+        boot["f1"].append(f1_score(yb, pb))
+        boot["recall"].append(recall_score(yb, pb))
+        boot["precision"].append(precision_score(yb, pb))
+        boot["roc_auc"].append(roc_auc_score(yb, sb))
+    return {k: [float(np.percentile(v, 2.5)), float(np.percentile(v, 97.5))]
+            for k, v in boot.items()}

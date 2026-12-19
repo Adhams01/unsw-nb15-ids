@@ -1,0 +1,164 @@
+"""Main pipeline - the one command that reproduces every reported number.
+
+Run:  python src/pipeline.py        (from the repository root)
+
+Stages, in order:
+  1. load the official UNSW-NB15 split            (data.py)
+  2. leakage-safe preprocessing, train-only fit   (features.py)
+  3. train + evaluate the five classifiers        (evaluate.py)
+  4. majority voting + score fusion               (ensembles.py)
+  5. explainability analyses                      (explain.py)
+  6. threshold tuning on validation               (tuning.py)
+  7. multiclass attack-family extension           (multiclass.py)
+  8. save committee + export every chart/metric   (committee.py, charts.py)
+
+Every number in the report, the deck and the GUI is read back from the
+files written under results/ - nothing is retyped anywhere.
+"""
+import json
+import platform
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+# Allow `python src/pipeline.py` and `python -m src.pipeline` alike.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import joblib  # noqa: E402
+import matplotlib  # noqa: E402
+matplotlib.use("Agg")
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+import sklearn  # noqa: E402
+
+import charts  # noqa: E402
+import committee  # noqa: E402
+from config import (BOOTSTRAP_N, CHARTS_DIR, KNN_TRAIN_CAP, METRICS_DIR,
+                    MODELS_DIR, RESULTS, SEED, TABLES_DIR, TARGET,
+                    VAL_FRACTION)  # noqa: E402
+from data import load_split  # noqa: E402
+from ensembles import majority_vote, score_fusion  # noqa: E402
+from evaluate import run_binary_evaluation  # noqa: E402
+from explain import explain  # noqa: E402
+from features import build_preprocessor, encode_fit, encode_transform  # noqa: E402
+from multiclass import run_multiclass  # noqa: E402
+from tuning import tune_threshold  # noqa: E402
+
+
+def main():
+    print("=" * 70)
+    print("UNSW-NB15 IDS - Team Masters experiment run")
+    print("=" * 70)
+
+    # ---- 1+2. load and preprocess -------------------------------------
+    t0 = time.time()
+    train, test, cat_cols, num_cols = load_split()
+    print(f"loaded train {train.shape}, test {test.shape} "
+          f"in {time.time()-t0:.1f}s")
+
+    X_train = train[cat_cols + num_cols]
+    y_train = train[TARGET].astype(int)
+    X_test = test[cat_cols + num_cols]
+    y_test = test[TARGET].astype(int)
+
+    pre = build_preprocessor(cat_cols, num_cols)
+    print("fitting preprocessing on TRAIN only ...")
+    Xtr = encode_fit(pre, X_train)
+    Xte = encode_transform(pre, X_test)   # transform only - never fit
+    feat_names = list(pre.get_feature_names_out())
+    print(f"matrix after encoding: train {Xtr.shape}, test {Xte.shape}")
+
+    # ---- 3. train + evaluate the five models ---------------------------
+    print("\n" + "=" * 70)
+    print("A. BINARY ATTACK DETECTION")
+    print("=" * 70)
+    results, scores_test, preds_test, timings, models = \
+        run_binary_evaluation(Xtr, y_train, Xte, y_test)
+    names = list(models.keys())
+
+    # ---- 4. ensembles ---------------------------------------------------
+    mv, agreement = majority_vote(preds_test, names, y_test, timings)
+    results["Majority Voting (3/5)"] = mv
+    print(f"[Majority Voting   ] acc={mv['accuracy']:.4f} "
+          f"rec={mv['recall']:.4f} F1={mv['f1']:.4f}")
+
+    sf, fused_score = score_fusion(scores_test, names, y_test, timings)
+    results["Score Fusion (avg)"] = sf
+    print(f"[Score Fusion      ] acc={sf['accuracy']:.4f} "
+          f"rec={sf['recall']:.4f} F1={sf['f1']:.4f} AUC={sf['roc_auc']:.4f}")
+
+    # ---- 5. explainability ----------------------------------------------
+    print("\n--- explainability ---")
+    importance = explain(models, feat_names, Xte, y_test)
+
+    # ---- 6. threshold tuning --------------------------------------------
+    print("\n" + "=" * 70)
+    print("B. THRESHOLD TUNING (validation split carved from training data)")
+    print("=" * 70)
+    tuning, sweep_df, rec_thr, operating = tune_threshold(
+        X_train, y_train, cat_cols, num_cols, fused_score, y_test)
+
+    # ---- 7. multiclass extension -----------------------------------------
+    print("\n" + "=" * 70)
+    print("C. MULTICLASS ATTACK-FAMILY CLASSIFICATION")
+    print("=" * 70)
+    (mc_models, mc_results, mc_fused_scores, mc_fused_pred, classes,
+     per_class, y_test_mc) = run_multiclass(Xtr, train, test, Xte)
+
+    # ---- 8a. save artefacts for the demo ---------------------------------
+    print("\nsaving trained artefacts for the live demo ...")
+    committee.save_committee(pre, models, rec_thr, classes)
+
+    # ---- 8b. charts --------------------------------------------------------
+    order = names + ["Majority Voting (3/5)", "Score Fusion (avg)"]
+    charts.model_comparison(results, order)
+    charts.confusion_matrices(results, order)
+    charts.roc_curves(models, scores_test, fused_score, y_test)
+    charts.feature_importance(importance["rf_importance"])
+    charts.vote_agreement(agreement, y_test)
+    charts.threshold_curve(sweep_df, rec_thr)
+    charts.operating_points(y_test, fused_score, operating, rec_thr)
+    charts.multiclass_per_class(per_class, classes)
+    charts.multiclass_confusion(y_test_mc, mc_fused_pred, classes)
+
+    # ---- 8c. final export --------------------------------------------------
+    metrics_df = pd.DataFrame(results).T
+    metrics_df.index.name = "model"
+    metrics_df.to_csv(TABLES_DIR / "metrics_summary.csv")
+    with open(METRICS_DIR / "metrics_summary.json", "w") as f:
+        json.dump(results, f, indent=2)
+
+    # run_metadata records the environment so a reviewer can reproduce the run
+    run_meta = {
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "python": platform.python_version(),
+        "sklearn": sklearn.__version__,
+        "pandas": pd.__version__,
+        "numpy": np.__version__,
+        "seed": SEED,
+        "train_rows": int(len(train)),
+        "test_rows": int(len(test)),
+        "train_attack_share": float(y_train.mean()),
+        "test_attack_share": float(y_test.mean()),
+        "categorical_features": cat_cols,
+        "numeric_feature_count": len(num_cols),
+        "encoded_feature_count": int(Xtr.shape[1]),
+        "knn_train_cap": KNN_TRAIN_CAP,
+        "validation_fraction": VAL_FRACTION,
+        "model_order": order,
+        "inference_ms_per_1k": timings,
+    }
+    with open(METRICS_DIR / "run_metadata.json", "w") as f:
+        json.dump(run_meta, f, indent=2)
+
+    print("\nSaved to results/:")
+    for p in sorted(RESULTS.rglob("*")):
+        if p.is_file():
+            print(" -", p.relative_to(RESULTS))
+    print("\n" + metrics_df[["accuracy", "precision", "recall", "f1",
+                               "roc_auc"]].round(4).to_string())
+
+
+if __name__ == "__main__":
+    main()
