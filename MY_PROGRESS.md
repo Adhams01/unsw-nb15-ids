@@ -131,6 +131,36 @@ identical to 4 decimals (RF AUC 0.9823, fusion F1 0.8718, threshold
 0.55, multiclass macro-F1 0.4821). GUI smoke-tested: all pages render,
 detector loads in ~2.5 s and classifies real flows correctly.
 
+## 10. Report requirements part 2 — verified draft numbers + citations
+
+**Issue:** The 4-page report must establish 4 things: question + 2 papers
+(2021+, WoS/Scopus), data/eval design with class counts, quantitative
+analysis with real counts, and correctly matched figures.
+
+**Solution:** Audited `submission/report_draft.docx` against every
+requirement and verified everything against the real results files:
+
+- **Papers verified real via web search:** More et al. 2024 (Algorithms
+  17(2):64, DOI 10.3390/a17020064 — same LR/SVM/DT/RF on UNSW-NB15),
+  Ayantayo et al. 2023 (J. Big Data 10:167, DOI 10.1186/s40537-023-00834-0
+  — deep-learning contrast), Ahmed et al. 2022 (PeerJ CS, DOI
+  10.7717/peerj-cs.820). All 2021+, peer-reviewed, indexed.
+- **Class counts added:** train attack 119,341 / normal 56,000; test
+  attack 45,332 / normal 37,000 (read from the CSVs, not estimated).
+- **Security interpretation filled with real counts** (fusion @0.55 vs
+  Decision Tree): +237 attacks caught, +1,232 false alarms, recall
+  +0.53 pp, F1 −0.83 pp — the honest "fusion buys recall, not F1" story.
+  Voting vs DT: +630 attacks, +3,682 false alarms.
+- **Operating-point numbers confirmed** against
+  `threshold_tuning.json`: F1 88.34%, recall 98.20%, TN 26,071 /
+  FP 10,929 / FN 818 / TP 44,514, ROC-AUC 0.977, PR-AUC 0.983.
+- Added note that Scopus/WoS indexing screenshots are acceptable evidence.
+
+**Implemented:** `submission/build_drafts.py` updated and
+`report_draft.docx` regenerated; figures already exist in
+`submission/figures/` (confusion matrix + PR curve) and
+`results/charts/` (ROC, vote agreement).
+
 ---
 
 ## Still manual (cannot be delegated)

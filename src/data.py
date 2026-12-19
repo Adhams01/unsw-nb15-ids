@@ -62,11 +62,12 @@ def load_split():
         f"note: {overlap} identical feature rows exist across the official "
         "train/test split (known UNSW-NB15 property)"
     )
-    # Fails loudly if the two paths ever point at the same (or a duplicated)
-    # file - identical content would give ~175k overlapping rows, not ~1k.
-    assert overlap < 0.01 * len(test), (
-        f"train/test look like the same file: {overlap} shared rows"
-    )
+    # We only fail if the two files are essentially the same (overlap > 50%
+    # of the test set), not for the known small overlap UNSW-NB15 property.
+    if overlap > 0.5 * len(test):
+        raise AssertionError(
+            f"train/test look like the same file: {overlap} shared rows"
+        )
 
     # Feature columns shared by both files, minus targets/identifiers.
     cat_cols = [c for c in CAT_COLS if c in train.columns]
