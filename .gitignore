@@ -16,11 +16,7 @@ data/
 *.pkl
 
 # Submission working files (local only)
-submission/
-docs/
-presentation/
-tools/
-archive_old_code/
+not_to_submit/
 
 # OS / editor noise
 Thumbs.db
@@ -28,4 +24,3 @@ Desktop.ini
 ~$*
 *.tmp
 NUL
-not_to_submit/
