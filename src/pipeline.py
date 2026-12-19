@@ -33,9 +33,9 @@ import numpy as np
 import pandas as pd
 import sklearn
 
-import charts
-import committee
-from config import (
+from . import charts
+from . import committee
+from .config import (
     KNN_TRAIN_CAP,
     METRICS_DIR,
     RESULTS,
@@ -44,13 +44,13 @@ from config import (
     TARGET,
     VAL_FRACTION,
 )
-from data import load_split
-from ensembles import majority_vote, score_fusion
-from evaluate import run_binary_evaluation
-from explain import explain
-from features import build_preprocessor, encode_fit, encode_transform
-from multiclass import run_multiclass
-from tuning import tune_threshold
+from .data import load_split
+from .ensembles import majority_vote, score_fusion
+from .evaluate import run_binary_evaluation
+from .explain import explain
+from .features import build_preprocessor, encode_fit, encode_transform
+from .multiclass import run_multiclass
+from .tuning import tune_threshold
 
 
 def main():

@@ -9,7 +9,7 @@ into one confidence value, which is what makes threshold tuning possible.
 
 import numpy as np
 
-from metrics import binary_metrics
+from .metrics import binary_metrics
 
 VOTE_THRESHOLD = 3  # of 5 models must vote 'attack'
 

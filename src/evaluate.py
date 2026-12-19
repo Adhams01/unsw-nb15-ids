@@ -7,9 +7,9 @@ voting). The test set is scored exactly once - no tuning happens here.
 
 import time
 
-from metrics import binary_metrics
-from models import build_models, model_scores
-from train import fit_model
+from .metrics import binary_metrics
+from .models import build_models, model_scores
+from .train import fit_model
 
 
 def run_binary_evaluation(Xtr, y_train, Xte, y_test):

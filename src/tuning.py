@@ -24,7 +24,7 @@ from sklearn.metrics import (
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from config import (
+from .config import (
     BOOTSTRAP_N,
     METRICS_DIR,
     SAFETY_FIRST_PRECISION_FLOOR,
@@ -33,10 +33,10 @@ from config import (
     THRESHOLD_GRID,
     VAL_FRACTION,
 )
-from features import encode_fit, encode_transform
-from metrics import binary_metrics
-from models import build_models, model_scores
-from train import fit_all
+from .features import encode_fit, encode_transform
+from .metrics import binary_metrics
+from .models import build_models, model_scores
+from .train import fit_all
 
 
 def tune_threshold(X_train_df, y_train, cat_cols, num_cols, fused_score_test, y_test):

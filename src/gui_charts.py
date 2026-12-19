@@ -26,7 +26,7 @@ from sklearn.metrics import (
     roc_curve,
 )
 
-from config import (
+from .config import (
     CHART_COLORS,
     METRICS_DIR,
     RESULTS,

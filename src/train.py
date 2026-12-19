@@ -8,7 +8,7 @@ same rows on every run because the RandomState is seeded.
 
 import numpy as np
 
-from config import KNN_TRAIN_CAP, SEED
+from .config import KNN_TRAIN_CAP, SEED
 
 
 def fit_model(model, name, X, y):

@@ -19,9 +19,9 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import committee
-from config import CAT_COLS, DROP_COLS, SEED, TARGET, TEST_CSV
-from models import model_scores
+from . import committee
+from .config import CAT_COLS, DROP_COLS, SEED, TARGET, TEST_CSV
+from .models import model_scores
 
 N_SAMPLES = 12  # flows shown per demo run (6 normal + 6 attack)
 

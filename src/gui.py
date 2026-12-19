@@ -42,10 +42,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import numpy as np
 import pandas as pd
 
-import committee
-import demo
-import gui_charts
-from config import (
+from . import committee
+from . import demo
+from . import gui_charts
+from .config import (
     CAT_COLS,
     DROP_COLS,
     METRICS_DIR,
@@ -55,7 +55,7 @@ from config import (
     TABLES_DIR,
     TEST_CSV,
 )
-from models import model_scores
+from .models import model_scores
 
 # ---------------------------------------------------------------- theme ----
 BG, PANEL, EDGE = "#0d1420", "#131c2b", "#22304a"
