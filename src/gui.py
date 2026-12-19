@@ -63,6 +63,9 @@ TEXT, MUTED, ACCENT = "#e8eef7", "#8fa3bf", "#3fb1e8"
 GREEN, RED = "#46c78c", "#e35d6a"
 ATTACK_BG, NORMAL_BG = "#4a1d24", "#14382a"
 FONT = "Segoe UI"
+LARGE_FONT = (FONT, 12)
+MED_FONT = (FONT, 11)
+SMALL_FONT = (FONT, 10)
 
 PAGES = [
     "Dashboard",
@@ -71,7 +74,6 @@ PAGES = [
     "Tables",
     "Error Analysis",
     "Run Pipeline",
-    "About",
 ]
 
 PAGE_SUBS = {
@@ -81,7 +83,6 @@ PAGE_SUBS = {
     "Tables": "Browse every metric table the experiment produced",
     "Error Analysis": "Missed attacks and false alarms, by family and votes",
     "Run Pipeline": "Start pipeline stages and watch the console",
-    "About": "Project, team, reproducibility and documents",
 }
 
 # Raw flow fields shown on the Analyze page (all exist in the test CSV).
@@ -550,7 +551,7 @@ class App(tk.Tk):
             text="Committee not loaded yet.",
             bg=PANEL,
             fg=MUTED,
-            font=(FONT, 9),
+            font=MED_FONT,
             wraplength=460,
             justify="left",
         )
@@ -562,7 +563,7 @@ class App(tk.Tk):
             bg=ACCENT,
             fg="#FFFFFF",
             relief="flat",
-            font=(FONT, 10, "bold"),
+            font=LARGE_FONT,
             padx=12,
             pady=6,
             cursor="hand2",
@@ -584,14 +585,14 @@ class App(tk.Tk):
                 bg=PANEL,
                 fg=TEXT,
                 relief="flat",
-                font=(FONT, 9),
+                font=MED_FONT,
                 padx=10,
                 pady=4,
                 cursor="hand2",
             ).pack(side="left", padx=(0, 6))
         row = tk.Frame(body2, bg=PANEL)
         row.pack(fill="x", pady=(8, 0))
-        tk.Label(row, text="row #", bg=PANEL, fg=MUTED, font=(FONT, 9)).pack(
+        tk.Label(row, text="row #", bg=PANEL, fg=MUTED, font=MED_FONT).pack(
             side="left"
         )
         self.row_var = tk.StringVar(value="")
@@ -603,6 +604,7 @@ class App(tk.Tk):
             fg=TEXT,
             insertbackground=TEXT,
             relief="flat",
+            font=MED_FONT,
         )
         ent.pack(side="left", padx=6)
         tk.Button(
@@ -612,7 +614,7 @@ class App(tk.Tk):
             bg=PANEL,
             fg=ACCENT,
             relief="flat",
-            font=(FONT, 9),
+            font=MED_FONT,
             padx=10,
             cursor="hand2",
         ).pack(side="left")
@@ -640,7 +642,7 @@ class App(tk.Tk):
             text="-",
             bg=PANEL,
             fg=MUTED,
-            font=(FONT, 22, "bold"),
+            font=(FONT, 28, "bold"),
             pady=10,
         )
         self.verdict.pack(fill="x")
@@ -649,7 +651,7 @@ class App(tk.Tk):
             text="",
             bg=PANEL,
             fg=TEXT,
-            font=(FONT, 10),
+            font=MED_FONT,
             pady=4,
         )
         self.vote_line.pack(fill="x")
@@ -663,7 +665,7 @@ class App(tk.Tk):
                 text="-",
                 bg="#1a2233",
                 fg=MUTED,
-                font=(FONT, 9, "bold"),
+                font=MED_FONT,
                 width=22,
                 pady=26,
             )
@@ -678,7 +680,7 @@ class App(tk.Tk):
             text="",
             bg=PANEL,
             fg=MUTED,
-            font=(FONT, 9),
+            font=MED_FONT,
             pady=4,
         )
         self.gauge_text.pack(fill="x")
@@ -1109,24 +1111,61 @@ class App(tk.Tk):
                 text=f"failed: {err}",
                 bg=BG,
                 fg=RED,
-                font=(FONT, 10),
+                font=(FONT, 11),
                 wraplength=800,
             ).pack(anchor="w", pady=20)
             return
         total = len(rows)
         shown = rows[:MAX_TABLE_ROWS]
         frame = tk.Frame(self.table_host, bg=BG)
-        frame.pack(fill="both", expand=True)
-        tv = ttk.Treeview(frame, columns=cols, show="headings")
+        frame.pack(fill="both", expand=True, padx=10, pady=10)
+        
+        # Title row showing file info
+        info_frame = tk.Frame(frame, bg=BG)
+        info_frame.pack(fill="x", pady=(0, 10))
+        tk.Label(
+            info_frame,
+            text=f"{name} ({total} rows)",
+            bg=BG,
+            fg=ACCENT,
+            font=(FONT, 11, "bold"),
+        ).pack(side="left")
+        if total > MAX_TABLE_ROWS:
+            tk.Label(
+                info_frame,
+                text=f"showing first {MAX_TABLE_ROWS}",
+                bg=BG,
+                fg=MUTED,
+                font=(FONT, 9),
+            ).pack(side="left", padx=(10, 0))
+        
+        # Better-styled Treeview
+        tv = ttk.Treeview(frame, columns=cols, show="headings", selectmode="extended")
         for c in cols:
-            tv.heading(c, text=c)
-            tv.column(c, width=110, anchor="w", stretch=True)
-        for row in shown:
-            tv.insert("", "end", values=row)
-        sb = ttk.Scrollbar(frame, command=tv.yview)
-        tv.configure(yscrollcommand=sb.set)
-        tv.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
+            tv.heading(c, text=c, font=(FONT, 10, "bold"))
+            # Calculate width based on content, with minimum
+            col_width = max(120, min(200, len(str(c)) * 10))
+            tv.column(c, width=col_width, anchor="center", stretch=True)
+        
+        # Alternating row colors
+        for i, row in enumerate(shown):
+            tags = ("even",) if i % 2 == 0 else ("odd",)
+            tv.insert("", "end", values=row, tags=tags)
+        
+        tv.tag_configure("even", background=PANEL)
+        tv.tag_configure("odd", background=EDGE)
+        
+        # Scrollbars
+        vsb = ttk.Scrollbar(frame, orient="vertical", command=tv.yview)
+        hsb = ttk.Scrollbar(frame, orient="horizontal", command=tv.xview)
+        tv.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        
+        tv.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+        hsb.grid(row=1, column=0, sticky="ew")
+        
+        frame.grid_rowconfigure(0, weight=1)
+        frame.grid_columnconfigure(0, weight=1)
         note = f"{name}: {total:,} rows"
         if total > MAX_TABLE_ROWS:
             note += f" (showing first {MAX_TABLE_ROWS:,})"
@@ -1329,129 +1368,6 @@ class App(tk.Tk):
             self.after(0, self._log, f"[exit code {proc.wait()}]")
 
         threading.Thread(target=worker, daemon=True).start()
-
-    # -------------------------------------------------------- about ------
-    def page_about(self):
-        """Project summary, team, reproduce command and document links."""
-        wrap = tk.Frame(self.page, bg=BG)
-        wrap.pack(fill="both", expand=True)
-        wrap.columnconfigure(0, weight=1)
-        wrap.columnconfigure(1, weight=1)
-
-        left = tk.Frame(wrap, bg=BG)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
-        right = tk.Frame(wrap, bg=BG)
-        right.grid(row=0, column=1, sticky="nsew")
-
-        box, body = self.card(left, "The project")
-        box.pack(fill="x", pady=(0, 10))
-        tk.Label(
-            body,
-            text="Can five classical classifiers, fused into one committee, "
-            "detect network intrusions better than any single model?\n\n"
-            "Dataset : UNSW-NB15 (official split, 175,341 train / "
-            "82,332 test flows)\n"
-            "Task    : binary attack detection + 10-family multiclass\n"
-            "Models  : Logistic Regression, k-NN, Linear SVM, "
-            "Decision Tree, Random Forest\n"
-            "Fusion  : majority voting (3/5) + score averaging @ 0.55\n"
-            "Best    : fusion F1 88.3%, recall 98.2%, ROC-AUC 0.977",
-            bg=PANEL,
-            fg=TEXT,
-            font=(FONT, 10),
-            justify="left",
-            wraplength=520,
-        ).pack(anchor="w")
-
-        box2, body2 = self.card(left, "Reproduce the main result")
-        box2.pack(fill="x", pady=(10, 0))
-        tk.Label(
-            body2,
-            text="$ pip install -r requirements.txt\n"
-            "$ python src/pipeline.py      # ~15 min, writes results/\n"
-            "$ python src/demo.py          # live committee demo\n\n"
-            "Seed 42 is fixed in src/config.py - a rerun gives the "
-            "same numbers. The submission tag on GitHub contains "
-            "exactly this code.",
-            bg="#0a0f18",
-            fg="#9fb3c8",
-            font=("Consolas", 9),
-            justify="left",
-            padx=10,
-            pady=8,
-        ).pack(fill="x")
-        tk.Button(
-            body2,
-            text="Copy reproduce command",
-            command=lambda: (
-                self.clipboard_clear()
-                or self.clipboard_append("python src/pipeline.py")
-            ),
-            bg=PANEL,
-            fg=ACCENT,
-            relief="flat",
-            font=(FONT, 9),
-            padx=10,
-            pady=4,
-            cursor="hand2",
-        ).pack(anchor="w", pady=(8, 0))
-
-        box3, body3 = self.card(right, "Team Masters")
-        box3.pack(fill="x", pady=(0, 10))
-        for name, role in [
-            ("Adham Sobhy", "lead - pipeline, fusion, report, integration"),
-            ("Maged", "LR / SVM / k-NN training, metrics & evaluation"),
-            ("Yassin Sameh", "Random Forest, voting + score fusion, charts"),
-            ("Yassin Farrag", "explainability, dataset docs, references"),
-        ]:
-            row = tk.Frame(body3, bg=PANEL)
-            row.pack(fill="x", pady=3)
-            tk.Label(
-                row,
-                text=name,
-                bg=PANEL,
-                fg=TEXT,
-                width=16,
-                anchor="w",
-                font=(FONT, 10, "bold"),
-            ).pack(side="left")
-            tk.Label(row, text=role, bg=PANEL, fg=MUTED, font=(FONT, 9)).pack(
-                side="left"
-            )
-
-        box4, body4 = self.card(right, "Documents", "open or reveal in Explorer")
-        box4.pack(fill="both", expand=True)
-        for label, path in DOC_FILES:
-            row = tk.Frame(body4, bg=PANEL)
-            row.pack(fill="x", pady=3)
-            exists = Path(path).exists()
-            tk.Label(
-                row,
-                text=label,
-                bg=PANEL,
-                fg=TEXT if exists else MUTED,
-                width=34,
-                anchor="w",
-                font=(FONT, 9),
-            ).pack(side="left")
-            tk.Label(
-                row,
-                text="found" if exists else "missing",
-                bg=PANEL,
-                fg=GREEN if exists else RED,
-                width=8,
-                font=(FONT, 8),
-            ).pack(side="left")
-            tk.Button(
-                row,
-                text="Open",
-                relief="flat",
-                bg=PANEL,
-                fg=ACCENT,
-                font=(FONT, 9),
-                padx=8,
-                command=lambda p=path: self.open_path(p),
-            ).pack(side="right")
 
 
 if __name__ == "__main__":
