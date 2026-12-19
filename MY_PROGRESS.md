@@ -187,6 +187,32 @@ numbers:
 **Verified:** regenerated docx has 63 paragraphs, 5 tables, 5 images;
 every placeholder, count and DOI confirmed present.
 
+## 12. Viva slides + session requirements
+
+**Issue:** Slides must present question, method, strongest finding, one
+failure case, conclusion — every figure labelled with dataset/metric/
+comparison; session requires tracing any number to code, plus a
+reproduce command and installed environment.
+
+**Solution:** Rebuilt `slides_draft.docx` as a copy-ready outline:
+
+- 10 slides with verified content, exact figure paths, speaker
+  assignments and timings (~10 min split across 4 members)
+- **Failure case corrected and strengthened:** the earlier draft cited
+  vote bands 3–4; the real data shows the better story — 6,471 normal
+  flows drew UNANIMOUS 5/5 attack votes (unanimity ≠ correctness), plus
+  Fuzzers at 88.1% family recall (719/6,062 missed) as option B
+- **Traceability table added:** every number → the exact
+  results/metrics JSON + src/ module that produced it (e.g. F1 88.3% →
+  threshold_tuning.json.tuned_f1_0.55 ← tuning.py + ensembles.py)
+- **Session checklist:** repo at `submission` tag, deps installed,
+  `python src/demo.py` as the fast live demo (~10 s),
+  `python src/pipeline.py` as full reproduction (~15 min), seed 42 in
+  config.py
+
+**Verified:** all figures referenced exist on disk; vote-band and
+family numbers checked against error_analysis.json.
+
 ---
 
 ## Still manual (cannot be delegated)
