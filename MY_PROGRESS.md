@@ -213,6 +213,36 @@ reproduce command and installed environment.
 **Verified:** all figures referenced exist on disk; vote-band and
 family numbers checked against error_analysis.json.
 
+## 13. GitHub/reproducibility + coding-practice audit
+
+**Issue:** Final part requires the tagged repo to satisfy 9 coding
+practices plus README/error-check rules.
+
+**Audit results (all verified locally):**
+- No hard-coded absolute paths in src/ (only team member names) ✓
+- requirements.txt fully pinned; Python 3.13 in README ✓
+- .gitignore covers data/, results/, models, __pycache__, submission
+  working files; `git ls-files` shows no CSVs/models/junk ✓
+- Largest tracked file 56 KB (gui.py) ✓
+- Seed audit found ONE violation: gui.py used `random.Random(42)`
+  instead of config SEED — fixed to `random.Random(SEED)` ✓
+- Assert coverage was thin (only data.py + features.py) — added:
+  missing-value asserts on both CSVs in data.py (data verified to have
+  zero NaNs), and shape + both-classes-present asserts in
+  evaluate.py (train/test matrix-label length, feature-count match,
+  both classes in each split) ✓
+- `ruff check` + `ruff format` clean across src/ ✓
+- Honest-history caveat: all 8 commits are Devin-authored; teammates
+  should add their own commits before the `submission` tag
+
+**Implemented:** src/gui.py (SEED import + use), src/data.py
+(missing-value asserts), src/evaluate.py (shape/class asserts);
+verified asserts pass on the real split.
+
+**Remaining (needs the user):** create the GitHub repo, push, add
+instructor as collaborator, tag `submission`, each member commits
+their part for honest history.
+
 ---
 
 ## Still manual (cannot be delegated)

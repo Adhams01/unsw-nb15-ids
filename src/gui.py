@@ -51,6 +51,7 @@ from config import (
     METRICS_DIR,
     RESULTS,
     ROOT,
+    SEED,
     TABLES_DIR,
     TEST_CSV,
 )
@@ -240,7 +241,7 @@ class App(tk.Tk):
         self.minsize(1020, 680)
         self.configure(bg=BG)
         self.detector = Detector()
-        self.rng = random.Random(42)
+        self.rng = random.Random(SEED)
         self._scores = None  # cached test-set scores for ROC/PR charts
         self._style()
         self._build_chrome()

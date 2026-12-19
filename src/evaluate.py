@@ -33,6 +33,14 @@ def run_binary_evaluation(Xtr, y_train, Xte, y_test):
     timings : dict[str, float]
         Inference cost in ms per 1,000 records per model.
     """
+    # Shape and class-count checks: a misaligned matrix or a single-class
+    # split must fail here, not silently produce meaningless metrics.
+    assert Xtr.shape[0] == len(y_train), "train matrix/label length mismatch"
+    assert Xte.shape[0] == len(y_test), "test matrix/label length mismatch"
+    assert Xtr.shape[1] == Xte.shape[1], "train/test feature count mismatch"
+    assert set(y_train.unique()) == {0, 1}, "train labels must contain both classes"
+    assert set(y_test.unique()) == {0, 1}, "test labels must contain both classes"
+
     models = build_models()
     results, scores_test, preds_test, timings = {}, {}, {}, {}
 

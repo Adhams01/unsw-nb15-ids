@@ -47,6 +47,10 @@ def load_split():
     )
     assert set(train[TARGET].unique()) <= {0, 1}, "label must be binary 0/1"
     assert set(test[TARGET].unique()) <= {0, 1}, "label must be binary 0/1"
+    # The published CSVs contain zero missing cells; fail loudly if a
+    # different file version is ever dropped in.
+    assert not train.isna().any().any(), "missing values in train CSV"
+    assert not test.isna().any().any(), "missing values in test CSV"
 
     # Sanity check: count feature rows shared by both partitions. The 'id'
     # column is only a per-file row counter (it repeats across splits), so we
