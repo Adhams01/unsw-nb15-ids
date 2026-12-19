@@ -28,9 +28,9 @@ from sklearn.metrics import (
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from . import committee
-from .config import CAT_COLS, DROP_COLS, ROOT, TARGET, TEST_CSV
-from .models import model_scores
+import committee
+from config import CAT_COLS, DROP_COLS, ROOT, TARGET, TEST_CSV
+from models import model_scores
 
 FIG_DIR = ROOT / "submission" / "figures"
 

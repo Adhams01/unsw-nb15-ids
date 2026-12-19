@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 from sklearn.inspection import permutation_importance
 
-from .config import SEED, TABLES_DIR
+from config import SEED, TABLES_DIR
 
 
 def explain(models, feat_names, Xte, y_test):

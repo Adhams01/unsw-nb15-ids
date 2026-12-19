@@ -8,7 +8,7 @@ never silently fall back to 0.50.
 
 import joblib
 
-from .config import MODELS_DIR
+from config import MODELS_DIR
 
 MODEL_FILES = {
     "Logistic Regression": "logistic_regression.joblib",

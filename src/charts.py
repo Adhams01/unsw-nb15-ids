@@ -17,7 +17,7 @@ from sklearn.metrics import (
     roc_curve,
 )
 
-from .config import CHART_COLORS, CHARTS_DIR, DARK
+from config import CHART_COLORS, CHARTS_DIR, DARK
 
 
 def _style():

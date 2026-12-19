@@ -17,8 +17,8 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from . import committee
-from .config import (
+import committee
+from config import (
     CAT_COLS,
     DROP_COLS,
     METRICS_DIR,
@@ -26,7 +26,7 @@ from .config import (
     TARGET,
     TEST_CSV,
 )
-from .models import model_scores
+from models import model_scores
 
 
 def analyse():

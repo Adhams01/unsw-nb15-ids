@@ -15,10 +15,10 @@ from sklearn.metrics import (
     classification_report,
 )
 
-from .config import METRICS_DIR, MULTICLASS_TARGET, TABLES_DIR
-from .metrics import multiclass_metrics
-from .models import build_models, class_scores
-from .train import fit_model
+from config import METRICS_DIR, MULTICLASS_TARGET, TABLES_DIR
+from metrics import multiclass_metrics
+from models import build_models, class_scores
+from train import fit_model
 
 
 def run_multiclass(Xtr, train, test, Xte):

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from .config import CAT_COLS, DROP_COLS, TARGET, TEST_CSV, TRAIN_CSV
+from config import CAT_COLS, DROP_COLS, TARGET, TEST_CSV, TRAIN_CSV
 
 EXPECTED_TRAIN_ROWS = 175_341
 EXPECTED_TEST_ROWS = 82_332
