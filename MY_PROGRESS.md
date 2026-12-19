@@ -1,0 +1,142 @@
+# MY_PROGRESS — Issue → Solution → Implementation log
+
+Personal working log for the Team Masters UNSW-NB15 project. Each entry
+records a problem raised, the fix applied, and what was actually built.
+Use this when declaring AI assistance or reviewing the project's history.
+
+---
+
+## 1. Supervisor requests after the first discussion
+
+**Issue:** The evaluator asked for three things the first version lacked:
+a 5th model, majority voting across the models, score-level fusion, and
+explainability ("an AI agent that can be explained" = XAI).
+
+**Solution:** Added Random Forest as the 5th classifier; implemented a
+3/5 majority-vote committee and a score-fusion detector (mean attack
+probability vs a tuned threshold); added explainability via Random
+Forest feature importance, permutation importance and LR coefficients
+(SHAP was not installed).
+
+**Implemented:**
+- `run_ids_experiments.py` → later refactored into `src/` modules
+  (`models.py`, `ensembles.py`, `tuning.py`, `explain.py`)
+- Real results: voting recall 99.1%, fusion F1 88.3% / AUC 0.977 @ 0.55
+- Sections added to the technical report and final deck
+
+## 2. "Update the report, make a .bat, make it clean to test"
+
+**Issue:** Needed one double-clickable way to run and demo the system.
+
+**Solution:** Regenerated the technical report (v2, real-results chapter),
+wrote `run_project.bat` menu (full experiment / live demo / open results)
+and `demo_predict.py` showing per-model votes on real flows.
+
+**Implemented:** `run_project.bat`, `launch_gui.bat`, `src/demo.py`,
+`src/pipeline.py`; suppressed the harmless joblib `wmic` warning via env
+vars in the .bat files.
+
+## 3. Missing files audit
+
+**Issue:** Several deliverables (v2 report, study guide, generator
+scripts) disappeared from the folder between sessions.
+
+**Solution:** Re-verified inventory; later the folder was rebuilt into a
+clean structure anyway, so regeneration was unnecessary — `docs/` and
+`presentation/` were repopulated from `tools/` generators.
+
+## 4. New course submission rules (the big one)
+
+**Issue:** New brief required: report.pdf ≤4 pages written BY the team
+(AI-drafted report = 0 marks), slides built BY the team, exact zip
+layout, `src/` + config + results/ layout, pinned requirements, fixed
+seed, docstrings, loud asserts, clean git repo, AI-use declaration.
+
+**Solution / implemented:**
+- Rebuilt all code as a modular `src/` package: `config.py` (all paths,
+  seed 42, model settings — no hard-coded paths), `data.py`,
+  `features.py`, `models.py`, `train.py`, `metrics.py`, `evaluate.py`,
+  `ensembles.py`, `tuning.py`, `explain.py`, `multiclass.py`,
+  `committee.py`, `charts.py`, `errors.py`, `demo.py`,
+  `make_report_figures.py`, `pipeline.py`
+- `requirements.txt` pinned to installed versions; Python 3.13 in README
+- `.gitignore` excludes data/, results/, models, submission working files
+- README rewritten: purpose, data source, folder guide, commands in
+  order, the one reproducing command (`python src/pipeline.py`), and an
+  "AI use" section
+- `tools/build_submission_zip.py` assembles the exact Canvas layout
+  (`code/src/*.py` + `code/requirements.txt`, data excluded at 46 MB)
+- Drafts for self-written docs: `submission/report_draft.docx`,
+  `submission/slides_draft.docx`, `submission/AI_declaration_template.docx`
+- Verified 2 newer (2021+) WoS/Scopus papers for the related-work section
+
+## 5. Data-leakage check failures
+
+**Issue:** `src/data.py` sanity check failed twice: first because the
+`id` column repeats across splits (it is only a per-file row counter),
+then because 940 feature rows are genuinely identical across the
+official train/test split.
+
+**Solution:** Check now hashes all feature columns (excluding `id`) and
+reports the overlap transparently — it is a known UNSW-NB15 property —
+plus asserts overlap stays under 1% of test rows so pointing both paths
+at the same file fails loudly.
+
+## 6. GUI rewrite #1 — "this gui is bullshit"
+
+**Issue:** The first GUI was a generic file browser with a "pictures"
+tab — nothing to do with the actual detector.
+
+**Solution:** Rebuilt it as an IDS console mapped to the report:
+Dashboard KPIs, Analyze Flow (live committee votes on real test flows
+with fused-score gauge + reveal-ground-truth), Performance tables,
+Error Analysis, Run Pipeline console, About/documents.
+
+**Bugs fixed during the rebuild:** `NameError` in the Documents page
+(lambda captured the wrong variable); stale document list updated to
+current files.
+
+## 7. GUI rewrite #2 — "I don't want to see images"
+
+**Issue:** Charts were embedded static PNG files; user wanted figures
+generated in the GUI on demand, and any table pullable on demand.
+
+**Solution:** New `src/gui_charts.py` — 18 chart builders drawn live
+with matplotlib's TkAgg backend (zoom/pan/save toolbar). New pages:
+**Charts** (dropdown → Generate; ROC/PR re-score the 82k test flows
+through the saved committee on first use, ~30 s, then cached) and
+**Tables** (browser for all 8 results CSVs + 5 metrics JSONs, flattened
+into a scrollable table). Dashboard and Error Analysis embed live
+figures too.
+
+**Bug found by testing:** `auc()` was called with labels+scores instead
+of FPR+TPR — fixed; all 18 builders and all 13 table sources verified.
+
+## 8. Code-quality pass for the rubric
+
+**Issue:** Rubric requires ruff/flake8-clean PEP 8, a docstring on every
+function, asserts that fail loudly.
+
+**Solution:** Ran `ruff check --fix` + `ruff format` across `src/`
+(69 issues → 0), added the 8 missing docstrings, verified zero
+undocumented functions programmatically, added the train/test overlap
+assert, fixed `requirements.txt` Pillow pin (11.0.0 → installed 13.0.0).
+
+## 9. End-to-end verification
+
+**Issue:** Needed proof the refactor changed nothing.
+
+**Result:** Full `src/pipeline.py` run reproduced every metric
+identical to 4 decimals (RF AUC 0.9823, fusion F1 0.8718, threshold
+0.55, multiclass macro-F1 0.4821). GUI smoke-tested: all pages render,
+detector loads in ~2.5 s and classifies real flows correctly.
+
+---
+
+## Still manual (cannot be delegated)
+
+- Write the 4-page report prose and build slides.pptx in own words
+  (AI-drafted = 0 marks) — drafts are scaffolding only
+- Student IDs, GitHub push + `submission` tag + instructor collaborator
+- Sign `AI_declaration.pdf` (all 4 members)
+- Zip via `python tools/build_submission_zip.py GroupNN`
