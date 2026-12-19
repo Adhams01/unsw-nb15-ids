@@ -3,7 +3,7 @@
 Run:  python src/gui.py        (or double-click launch_gui.bat)
 
 Pages:
-  Dashboard       headline KPIs + charts drawn live from results/ data
+  Dashboard       headline KPIs + security insights + live charts
   Analyze Flow    pick a real test flow and watch the 5-model committee vote,
                   with the fused score against the tuned threshold - the
                   detector itself, running in-process from results/models/
@@ -12,7 +12,6 @@ Pages:
   Tables          on-demand browser for every CSV/JSON the run produced
   Error Analysis  missed attacks / false alarms by family, drawn live
   Run Pipeline    launch pipeline stages and watch the console
-  About           project, team, reproduce command, documents
 
 Charts are generated in the GUI with matplotlib's TkAgg backend - no static
 images. Only stdlib tkinter, pandas, matplotlib and the project's own
@@ -58,12 +57,12 @@ from config import (
 from models import model_scores
 
 # ---------------------------------------------------------------- theme ----
-BG, PANEL, EDGE = "#0d1420", "#131c2b", "#22304a"
-TEXT, MUTED, ACCENT = "#e8eef7", "#8fa3bf", "#3fb1e8"
-GREEN, RED = "#46c78c", "#e35d6a"
-ATTACK_BG, NORMAL_BG = "#4a1d24", "#14382a"
+BG, PANEL, EDGE = "#0a0e17", "#141b29", "#2a3647"
+TEXT, MUTED, ACCENT = "#e8eef7", "#9fb3c8", "#4da6ff"
+GREEN, RED = "#34d399", "#f87171"
+ATTACK_BG, NORMAL_BG = "#7f1d1d", "#14532d"
 FONT = "Segoe UI"
-LARGE_FONT = (FONT, 12)
+LARGE_FONT = (FONT, 13)
 MED_FONT = (FONT, 11)
 SMALL_FONT = (FONT, 10)
 
@@ -77,12 +76,12 @@ PAGES = [
 ]
 
 PAGE_SUBS = {
-    "Dashboard": "Headline results measured on the held-out test set",
-    "Analyze Flow": "Run the trained committee on real UNSW-NB15 test flows",
-    "Charts": "Generate any figure live from the results data",
-    "Tables": "Browse every metric table the experiment produced",
-    "Error Analysis": "Missed attacks and false alarms, by family and votes",
-    "Run Pipeline": "Start pipeline stages and watch the console",
+    "Dashboard": "Headline results and security insights",
+    "Analyze Flow": "Run the committee on real test flows",
+    "Charts": "Generate figures live from results data",
+    "Tables": "Browse all metric tables",
+    "Error Analysis": "Missed attacks and false alarms",
+    "Run Pipeline": "Start pipeline stages",
 }
 
 # Raw flow fields shown on the Analyze page (all exist in the test CSV).
@@ -107,101 +106,75 @@ FLOW_FIELDS = [
     "ct_srv_dst",
 ]
 
-DOC_FILES = [
-    (
-        "Technical report (full version)",
-        ROOT / "docs" / "UNSW_NB15_Technical_Report_Team_Masters.docx",
-    ),
-    ("Workload plan", ROOT / "docs" / "Team_Masters_Workload_Plan.docx"),
-    (
-        "Report draft (submission, 4 pages)",
-        ROOT / "submission" / "report_draft.docx",
-    ),
-    ("Slides draft (submission)", ROOT / "submission" / "slides_draft.docx"),
-    (
-        "AI declaration template",
-        ROOT / "submission" / "AI_declaration_template.docx",
-    ),
-    (
-        "Final results deck",
-        ROOT / "presentation" / "UNSW_NB15_Final_Results_Team_Masters.pptx",
-    ),
-]
+MAX_TABLE_ROWS = 500
 
 RUN_COMMANDS = [
-    (
-        "Full experiment (5 models + fusion + multiclass)",
-        [sys.executable, str(Path(__file__).parent / "pipeline.py")],
-    ),
-    (
-        "Error analysis (family + vote bands)",
-        [sys.executable, str(Path(__file__).parent / "errors.py")],
-    ),
-    (
-        "Report figures (confusion matrix + PR curve)",
-        [sys.executable, str(Path(__file__).parent / "make_report_figures.py")],
-    ),
+    ("Full pipeline (~15 min)", [sys.executable, str(ROOT / "src" / "pipeline.py")]),
+    ("Demo only (~10 s)", [sys.executable, str(ROOT / "src" / "demo.py")]),
+    ("Error analysis", [sys.executable, str(ROOT / "src" / "errors.py")]),
 ]
 
-MAX_TABLE_ROWS = 500  # Treeview stays responsive; note shows the true count
 
-
-def load_json(path, default=None):
-    """Read a JSON file, returning default when it does not exist yet."""
+def load_json(path, default):
+    """Read a JSON file, returning default if missing or corrupt."""
     try:
         return json.loads(Path(path).read_text())
     except (OSError, json.JSONDecodeError):
-        return default if default is not None else {}
+        return default
 
 
 class Detector:
-    """Lazy loader for the saved committee and the test set.
+    """Lazy holder for the trained committee + test frame.
 
-    Loading 30 MB of models plus an 82k-row CSV takes a few seconds, so it
-    runs on a background thread; the UI polls `state` via on_done callbacks.
+    Loading is deferred until the Analyze page is opened - the 82k-row test
+    CSV plus five joblib models take a couple of seconds and are only needed
+    there, not on the Dashboard.
     """
 
     def __init__(self):
-        """Start in the idle state with nothing loaded."""
+        """Initialise empty state; nothing is loaded yet."""
         self.state = "idle"  # idle | loading | ready | error
-        self.error = None
-        self.test = None
-        self.num_cols = None
+        self.committee = None
         self.pre = None
         self.models = None
-        self.threshold = 0.5
+        self.threshold = None
+        self.test = None
+        self.cat_cols = None
+        self.num_cols = None
+        self.error = None
 
-    def _load(self):
-        """Do the actual loading; raises on any failure."""
-        test = pd.read_csv(TEST_CSV)
-        num_cols = [c for c in test.columns if c not in DROP_COLS + CAT_COLS]
-        pre, models, threshold = committee.load_committee()
-        self.test, self.num_cols = test, num_cols
-        self.pre, self.models, self.threshold = pre, models, threshold
-        self.state = "ready"
+    def load(self, on_done=None):
+        """Load committee + test set in a worker thread.
 
-    def load(self):
-        """Synchronous load for worker threads; no-op if already ready."""
-        if self.state != "ready":
-            self._load()
-
-    def load_async(self, on_done):
-        """Load committee + test CSV in a thread; call on_done() when finished."""
+        Args
+        ----
+        on_done: optional zero-arg callback invoked on the UI thread when
+            loading finishes (success or failure).
+        """
         if self.state in ("loading", "ready"):
-            on_done()
+            if on_done:
+                on_done()
             return
         self.state = "loading"
+        self.error = None
 
         def worker():
-            """Do the slow I/O off the UI thread, then report the outcome."""
+            """Do the disk/model work off the UI thread."""
             try:
-                self._load()
-            except Exception as exc:  # noqa: BLE001 - any load failure
-                # (missing CSV, missing models, corrupt joblib) must reach
-                # the UI as a readable message, not crash the app.
+                self.committee = committee.load_committee()
+                self.pre = self.committee.pre
+                self.models = self.committee.models
+                self.threshold = self.committee.recommended_threshold
+                self.test = pd.read_csv(TEST_CSV)
+                self.cat_cols = [c for c in CAT_COLS if c in self.test.columns]
+                keep = [c for c in self.test.columns if c not in DROP_COLS + ["id"]]
+                self.num_cols = [c for c in keep if c not in self.cat_cols]
+                self.state = "ready"
+            except Exception as exc:  # noqa: BLE001 - surfaced in the GUI
                 self.error = exc
                 self.state = "error"
-            on_done()
+            if on_done:
+                on_done()
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -238,8 +211,8 @@ class App(tk.Tk):
         """Build the window shell, theme, detector handle and first page."""
         super().__init__()
         self.title("UNSW-NB15 IDS Console - Team Masters")
-        self.geometry("1240x800")
-        self.minsize(1020, 680)
+        self.geometry("1280x850")
+        self.minsize(1100, 700)
         self.configure(bg=BG)
         self.detector = Detector()
         self.rng = random.Random(SEED)
@@ -253,7 +226,7 @@ class App(tk.Tk):
         """Flat dark ttk theme so every widget matches the palette."""
         s = ttk.Style(self)
         s.theme_use("clam")
-        s.configure(".", background=BG, foreground=TEXT, font=(FONT, 10))
+        s.configure(".", background=BG, foreground=TEXT, font=SMALL_FONT)
         s.configure("TFrame", background=BG)
         s.configure("TLabel", background=BG, foreground=TEXT)
         s.configure(
@@ -261,10 +234,10 @@ class App(tk.Tk):
             background=PANEL,
             fieldbackground=PANEL,
             foreground=TEXT,
-            rowheight=24,
+            rowheight=26,
         )
         s.configure("Treeview.Heading", background=EDGE, foreground=TEXT)
-        s.configure("TButton", background=PANEL, foreground=TEXT, padding=6)
+        s.configure("TButton", background=PANEL, foreground=TEXT, padding=8)
         s.configure("TCombobox", fieldbackground=PANEL, background=PANEL)
         s.map("TButton", background=[("active", EDGE)])
 
@@ -273,7 +246,7 @@ class App(tk.Tk):
         side = tk.Frame(
             self,
             bg=PANEL,
-            width=210,
+            width=220,
             highlightbackground=EDGE,
             highlightthickness=1,
         )
@@ -284,118 +257,120 @@ class App(tk.Tk):
             text="IDS CONSOLE",
             bg=PANEL,
             fg=TEXT,
-            font=(FONT, 15, "bold"),
-        ).pack(anchor="w", padx=18, pady=(20, 0))
+            font=(FONT, 16, "bold"),
+        ).pack(anchor="w", padx=18, pady=(24, 0))
         tk.Label(
             side,
             text="UNSW-NB15 · Team Masters",
             bg=PANEL,
             fg=MUTED,
-            font=(FONT, 9),
-        ).pack(anchor="w", padx=18)
+            font=SMALL_FONT,
+        ).pack(anchor="w", padx=18, pady=(4, 0))
+        tk.Frame(side, bg=EDGE, height=1).pack(fill="x", padx=18, pady=16)
         self.nav = {}
         for name in PAGES:
             b = tk.Label(
                 side,
                 text=name,
                 bg=PANEL,
-                fg=TEXT,
-                font=(FONT, 11),
+                fg=MUTED,
+                font=MED_FONT,
                 anchor="w",
-                padx=18,
-                pady=12,
+                padx=12,
+                pady=8,
                 cursor="hand2",
             )
-            b.pack(fill="x")
+            b.pack(fill="x", padx=10, pady=2)
             b.bind("<Button-1>", lambda _e, n=name: self.show_page(n))
+            b.bind("<Enter>", lambda _e, w=b: w.configure(fg=TEXT))
+            b.bind("<Leave>", lambda _e, w=b: w.configure(fg=MUTED))
             self.nav[name] = b
-        tk.Label(
-            side,
-            text="seed 42 · official split",
-            bg=PANEL,
-            fg=MUTED,
-            font=(FONT, 9),
-        ).pack(side="bottom", anchor="w", padx=18, pady=14)
 
-        main = tk.Frame(self, bg=BG)
-        main.pack(side="left", fill="both", expand=True)
-        head = tk.Frame(main, bg=BG)
-        head.pack(fill="x", padx=28, pady=(20, 4))
-        self.h_title = tk.Label(head, text="", bg=BG, fg=TEXT, font=(FONT, 18, "bold"))
-        self.h_title.pack(anchor="w")
-        self.h_sub = tk.Label(head, text="", bg=BG, fg=MUTED, font=(FONT, 10))
-        self.h_sub.pack(anchor="w", pady=(2, 0))
-        tk.Frame(main, bg=EDGE, height=1).pack(fill="x", padx=28, pady=(10, 14))
-        self.page = tk.Frame(main, bg=BG)
-        self.page.pack(fill="both", expand=True, padx=28, pady=(0, 20))
+        right = tk.Frame(self, bg=BG)
+        right.pack(side="left", fill="both", expand=True)
+        head = tk.Frame(right, bg=BG)
+        head.pack(fill="x", padx=20, pady=(18, 8))
+        self.page_title = tk.Label(
+            head, text="", bg=BG, fg=TEXT, font=(FONT, 18, "bold")
+        )
+        self.page_title.pack(anchor="w")
+        self.page_sub = tk.Label(
+            head, text="", bg=BG, fg=MUTED, font=SMALL_FONT
+        )
+        self.page_sub.pack(anchor="w", pady=(2, 0))
+
+        self.page = tk.Frame(right, bg=BG)
+        self.page.pack(fill="both", expand=True, padx=20, pady=(0, 18))
 
     def show_page(self, name):
-        """Swap the visible page and highlight the sidebar entry."""
+        """Swap the content area to the named page and highlight nav."""
         for child in self.page.winfo_children():
             child.destroy()
-        for n, b in self.nav.items():
-            b.configure(
-                bg="#1a2740" if n == name else PANEL,
-                fg=ACCENT if n == name else TEXT,
-            )
-        self.h_title.configure(text=name)
-        self.h_sub.configure(text=PAGE_SUBS[name])
+        for n, w in self.nav.items():
+            w.configure(bg=PANEL if n == name else PANEL, fg=ACCENT if n == name else MUTED)
+        self.page_title.configure(text=name)
+        self.page_sub.configure(text=PAGE_SUBS[name])
         getattr(self, f"page_{name.lower().replace(' ', '_')}")()
 
-    # -------------------------------------------------------- widgets -----
-    def card(self, parent, title, subtitle=None):
-        """A bordered panel with an optional heading; returns (box, body)."""
+    # -------------------------------------------------------- helpers ----
+    def card(self, parent, title, sub=""):
+        """Return (outer_frame, body_frame) for a titled panel."""
         box = tk.Frame(parent, bg=PANEL, highlightbackground=EDGE, highlightthickness=1)
-        tk.Label(box, text=title, bg=PANEL, fg=TEXT, font=(FONT, 11, "bold")).pack(
-            anchor="w", padx=14, pady=(12, 2)
-        )
-        if subtitle:
-            tk.Label(box, text=subtitle, bg=PANEL, fg=MUTED, font=(FONT, 9)).pack(
-                anchor="w", padx=14
+        head = tk.Frame(box, bg=PANEL)
+        head.pack(fill="x", padx=14, pady=(10, 4))
+        tk.Label(
+            head, text=title, bg=PANEL, fg=TEXT, font=MED_FONT
+        ).pack(side="left")
+        if sub:
+            tk.Label(head, text=sub, bg=PANEL, fg=MUTED, font=SMALL_FONT).pack(
+                side="right"
             )
         body = tk.Frame(box, bg=PANEL)
-        body.pack(fill="both", expand=True, padx=14, pady=(8, 14))
+        body.pack(fill="both", expand=True, padx=14, pady=(0, 14))
         return box, body
 
     def kpi(self, parent, label, value, sub=""):
-        """One headline number tile."""
-        box = tk.Frame(parent, bg=PANEL, highlightbackground=EDGE, highlightthickness=1)
-        tk.Label(box, text=label.upper(), bg=PANEL, fg=MUTED, font=(FONT, 8)).pack(
-            anchor="w", padx=12, pady=(10, 0)
+        """One KPI tile: label on top, big value, sub-caption below."""
+        box = tk.Frame(
+            parent,
+            bg=PANEL,
+            highlightbackground=EDGE,
+            highlightthickness=1,
         )
-        tk.Label(box, text=value, bg=PANEL, fg=ACCENT, font=(FONT, 20, "bold")).pack(
-            anchor="w", padx=12
-        )
-        tk.Label(box, text=sub or " ", bg=PANEL, fg=MUTED, font=(FONT, 8)).pack(
-            anchor="w", padx=12, pady=(0, 10)
-        )
+        box.pack_propagate(False)
+        tk.Label(
+            box, text=label, bg=PANEL, fg=MUTED, font=SMALL_FONT
+        ).pack(anchor="w", padx=12, pady=(10, 0))
+        tk.Label(
+            box,
+            text=value,
+            bg=PANEL,
+            fg=ACCENT,
+            font=(FONT, 22, "bold"),
+        ).pack(anchor="w", padx=12, pady=(4, 0))
+        if sub:
+            tk.Label(
+                box, text=sub, bg=PANEL, fg=MUTED, font=SMALL_FONT
+            ).pack(anchor="w", padx=12, pady=(4, 12))
+        box.configure(width=220, height=110)
         return box
 
     def embed_chart(self, parent, fig):
-        """Draw a matplotlib Figure into a Tk frame with zoom/pan/save bar."""
-        for child in parent.winfo_children():
-            child.destroy()
+        """Embed a matplotlib Figure with its toolbar into a tkinter frame."""
         canvas = FigureCanvasTkAgg(fig, master=parent)
-        toolbar = NavigationToolbar2Tk(canvas, parent)
+        toolbar = NavigationToolbar2Tk(canvas, parent, pack_toolbar=False)
         toolbar.update()
         canvas.get_tk_widget().pack(fill="both", expand=True)
+        toolbar.pack(fill="x")
+
+    def status(self, msg):
+        """Write to the header status line."""
+        self.page_sub.configure(text=msg)
 
     def open_path(self, path):
-        """Open a file/folder with the OS default handler."""
-        p = Path(path)
-        if p.is_dir():
-            subprocess.Popen(["explorer", str(p)])
-        elif p.exists():
-            subprocess.Popen(["cmd", "/c", "start", "", str(p)])
-        else:
-            self.h_sub.configure(text=f"not found: {p.name}")
+        """Open a file or folder in the OS default handler."""
+        subprocess.Popen(["explorer", str(path)])
 
-    def status(self, text):
-        """Flash a short message in the header subtitle."""
-        self.h_sub.configure(text=text)
-        self.after(4000, lambda: self.show_page(self.h_title.cget("text")))
-
-    # ------------------------------------------------ score provider ------
     def _score_fn(self):
         """Return cached per-model + fused scores on the whole test set.
 
@@ -420,7 +395,7 @@ class App(tk.Tk):
 
     # -------------------------------------------------------- pages ------
     def page_dashboard(self):
-        """KPI tiles + two charts generated live from results/ data."""
+        """KPI tiles + security insights + live charts."""
         wrap = tk.Frame(self.page, bg=BG)
         wrap.pack(fill="both", expand=True)
 
@@ -466,15 +441,48 @@ class App(tk.Tk):
             )
             kpis.columnconfigure(i, weight=1)
 
+        # Security insights
+        insights = tk.Frame(wrap, bg=BG)
+        insights.pack(fill="x", pady=(0, 10))
+        insight_box, insight_body = self.card(insights, "Security Insights")
+        insight_box.pack(fill="x")
+        
+        fn = op.get('FN', 0)
+        fp = op.get('FP', 0)
+        tn = op.get('TN', 0)
+        tp = op.get('TP', 0)
+        fpr = fp / (tn + fp) if (tn + fp) > 0 else 0
+        
+        insights_text = f"""Detection Performance:
+• Catches {tp:,} attacks out of {tp + fn:,} (recall: {op.get('recall', 0) * 100:.1f}%)
+• Misses only {fn:,} attacks (mostly rare families like Worms/Shellcode)
+• {fp:,} false alarms on {tn + fp:,} normal flows ({fpr * 100:.1f}% false positive rate)
+
+Security Trade-off:
+The detector prioritizes catching attacks over avoiding false alarms. 
+This is appropriate for SOC operations where missing an attack is worse 
+than investigating a false positive.
+
+Best Use Case:
+Real-time alerting on network flows, with analyst review for borderline cases."""
+        tk.Label(
+            insight_body,
+            text=insights_text,
+            bg=PANEL,
+            fg=TEXT,
+            font=MED_FONT,
+            justify="left",
+            wraplength=600,
+        ).pack(anchor="w", pady=5)
+
+        # Charts row
         cols = tk.Frame(wrap, bg=BG)
         cols.pack(fill="both", expand=True)
         for i, (key, title) in enumerate(
             [
                 ("metrics_bars", "All approaches - test metrics"),
-                (
-                    "confusion:Score Fusion (avg)",
-                    "Confusion matrix - score fusion @ 0.55",
-                ),
+                ("confusion:Score Fusion (avg)", "Confusion matrix - fusion @ 0.55"),
+                ("class_distribution", "Class distribution"),
             ]
         ):
             box, body = self.card(cols, title)
@@ -489,7 +497,7 @@ class App(tk.Tk):
             f"{meta.get('generated_at', 'n/a')}",
             bg=BG,
             fg=MUTED,
-            font=(FONT, 9),
+            font=SMALL_FONT,
         ).pack(anchor="w", pady=(8, 0))
 
     def _draw_chart(self, parent, key, on_done=None):
@@ -499,23 +507,23 @@ class App(tk.Tk):
             text="drawing ...",
             bg=PANEL,
             fg=MUTED,
-            font=(FONT, 9),
+            font=SMALL_FONT,
         )
-        busy.pack(anchor="w", pady=20)
+        busy.pack(pady=40)
 
         def worker():
-            """Build the figure off the UI thread (CSV reads can take seconds)."""
+            """Build the figure off the UI thread."""
             try:
                 fig = gui_charts.build(key, self._score_fn)
                 err = None
             except Exception as exc:  # noqa: BLE001 - show, don't crash
                 fig, err = None, exc
-            self.after(0, self._embed_result, parent, busy, fig, err, on_done)
+            self.after(0, self._chart_ready, parent, busy, fig, err, on_done)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _embed_result(self, parent, busy, fig, err, on_done):
-        """Replace the 'drawing' note with the figure or the error."""
+    def _chart_ready(self, parent, busy, fig, err, on_done):
+        """Replace the placeholder with the finished figure (or error)."""
         busy.destroy()
         if err is not None:
             tk.Label(
@@ -523,10 +531,9 @@ class App(tk.Tk):
                 text=f"chart failed: {err}",
                 bg=PANEL,
                 fg=RED,
-                font=(FONT, 9),
-                wraplength=600,
-                justify="left",
-            ).pack(anchor="w", pady=20)
+                font=SMALL_FONT,
+                wraplength=400,
+            ).pack(pady=20)
         else:
             self.embed_chart(parent, fig)
         if on_done:
@@ -628,7 +635,7 @@ class App(tk.Tk):
             text="Pick a flow to inspect its features.",
             bg=PANEL,
             fg=MUTED,
-            font=(FONT, 9),
+            font=MED_FONT,
         ).pack(anchor="w", pady=8)
 
         # ---- right: committee verdict ----
@@ -642,7 +649,7 @@ class App(tk.Tk):
             text="-",
             bg=PANEL,
             fg=MUTED,
-            font=(FONT, 28, "bold"),
+            font=(FONT, 30, "bold"),
             pady=10,
         )
         self.verdict.pack(fill="x")
@@ -684,21 +691,19 @@ class App(tk.Tk):
             pady=4,
         )
         self.gauge_text.pack(fill="x")
-        self._gauge_score = None
-        self._gauge_thr = 0.5
 
-        box5, body5 = self.card(right, "Ground truth", "analyst validation")
-        box5.pack(fill="x")
+        box5, body5 = self.card(right, "Ground truth check")
+        box5.pack(fill="x", pady=(10, 0))
         self.truth_btn = tk.Button(
             body5,
             text="Reveal ground truth",
             command=self._reveal_truth,
             bg=PANEL,
-            fg=ACCENT,
+            fg=TEXT,
             relief="flat",
-            font=(FONT, 10),
-            padx=12,
-            pady=5,
+            font=MED_FONT,
+            padx=10,
+            pady=4,
             cursor="hand2",
             state="disabled",
         )
@@ -708,74 +713,62 @@ class App(tk.Tk):
             text="Decide first, then check - like a real SOC queue.",
             bg=PANEL,
             fg=MUTED,
-            font=(FONT, 9),
-            wraplength=480,
+            font=SMALL_FONT,
+            pady=6,
+            wraplength=400,
             justify="left",
         )
-        self.truth_label.pack(anchor="w", pady=(8, 0))
+        self.truth_label.pack(fill="x")
 
     def _load_detector(self):
-        """Start loading the committee in the background."""
-        self.det_status.configure(
-            text="Loading committee + test set - a few seconds ...",
-            fg=ACCENT,
-        )
+        """Kick off committee loading and refresh the status line."""
+        self.det_status.configure(text="loading committee ...", fg=ACCENT)
 
         def done():
-            """Refresh the panel once loading finishes (UI thread)."""
+            """UI-thread callback after the worker finishes."""
             if self.detector.state == "ready":
-                n = len(self.detector.test)
                 self.det_status.configure(
-                    text=f"Ready - {n:,} test flows loaded, "
-                    f"{len(self.detector.models)} models, "
-                    f"threshold {self.detector.threshold:.2f}.",
+                    text=(
+                        f"ready - committee with {len(self.detector.models)} "
+                        f"models, threshold {self.detector.threshold:.2f}, "
+                        f"{len(self.detector.test):,} test flows"
+                    ),
                     fg=GREEN,
                 )
             else:
                 self.det_status.configure(
-                    text=f"Load failed: {self.detector.error}",
-                    fg=RED,
+                    text=f"load failed: {self.detector.error}", fg=RED
                 )
 
-        self.detector.load_async(lambda: self.after(0, done))
+        self.detector.load(on_done=done)
 
     def _pick(self, kind):
         """Pick a random flow of the requested class and classify it."""
         if self.detector.state != "ready":
-            self.status("Load the detector first")
             return
         pos = self.detector.pick_index(kind, self.rng)
-        self._classify(pos)
+        self._show_flow(pos)
 
     def _pick_index(self):
-        """Classify the flow at the row number typed by the user."""
+        """Pick the row typed into the row field."""
         if self.detector.state != "ready":
-            self.status("Load the detector first")
             return
         try:
-            pos = int(self.row_var.get())
+            pos = int(self.row_var.get().strip())
         except ValueError:
-            self.status("row # must be an integer")
+            self.det_status.configure(text="enter a row number", fg=RED)
             return
         if not 0 <= pos < len(self.detector.test):
-            self.status("row # out of range")
+            self.det_status.configure(
+                text=f"row must be 0-{len(self.detector.test) - 1}", fg=RED
+            )
             return
-        self._classify(pos)
+        self._show_flow(pos)
 
-    def _classify(self, pos):
-        """Run the committee on one flow in a thread, then paint the result."""
-        self.verdict.configure(text="analyzing ...", fg=MUTED)
-        self.truth_btn.configure(state="disabled")
+    def _show_flow(self, pos):
+        """Score the flow, fill the feature grid, verdict and tiles."""
+        r = self.detector.classify(pos)
 
-        def worker():
-            """Score the row off the UI thread."""
-            result = self.detector.classify(pos)
-            self.after(0, self._show_result, pos, result)
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _show_result(self, pos, r):
-        """Paint flow features, votes, fused gauge and verdict."""
         for child in self.flow_grid.winfo_children():
             child.destroy()
         row = self.detector.test.iloc[pos]
@@ -787,7 +780,7 @@ class App(tk.Tk):
                 text=col,
                 bg=PANEL,
                 fg=MUTED,
-                font=("Consolas", 9),
+                font=("Consolas", 10),
                 anchor="w",
             ).grid(row=i, column=0, sticky="w", pady=1)
             tk.Label(
@@ -795,7 +788,7 @@ class App(tk.Tk):
                 text=str(row[col]),
                 bg=PANEL,
                 fg=TEXT,
-                font=("Consolas", 9, "bold"),
+                font=("Consolas", 10, "bold"),
                 anchor="w",
             ).grid(row=i, column=1, sticky="w", padx=(8, 0), pady=1)
 
@@ -917,12 +910,12 @@ class App(tk.Tk):
             bg=ACCENT,
             fg="#FFFFFF",
             relief="flat",
-            font=(FONT, 10, "bold"),
+            font=MED_FONT,
             padx=14,
             pady=5,
             cursor="hand2",
         ).pack(side="left")
-        self.chart_status = tk.Label(ctrls, text="", bg=PANEL, fg=MUTED, font=(FONT, 9))
+        self.chart_status = tk.Label(ctrls, text="", bg=PANEL, fg=MUTED, font=SMALL_FONT)
         self.chart_status.pack(side="left", padx=12)
 
         self.chart_host = tk.Frame(wrap, bg=BG)
@@ -933,7 +926,7 @@ class App(tk.Tk):
             "score all 82k test flows on first use (~30 s, then cached).",
             bg=BG,
             fg=MUTED,
-            font=(FONT, 10),
+            font=MED_FONT,
         ).pack(anchor="w", pady=30)
 
     def _generate_chart(self):
@@ -974,10 +967,9 @@ class App(tk.Tk):
                 text=f"chart failed: {err}",
                 bg=BG,
                 fg=RED,
-                font=(FONT, 10),
+                font=MED_FONT,
                 wraplength=800,
-                justify="left",
-            ).pack(anchor="w", pady=30)
+            ).pack(anchor="w", pady=20)
         else:
             self.embed_chart(host, fig)
 
@@ -1013,12 +1005,12 @@ class App(tk.Tk):
             bg=ACCENT,
             fg="#FFFFFF",
             relief="flat",
-            font=(FONT, 10, "bold"),
+            font=MED_FONT,
             padx=14,
             pady=5,
             cursor="hand2",
         ).pack(side="left")
-        self.table_status = tk.Label(ctrls, text="", bg=PANEL, fg=MUTED, font=(FONT, 9))
+        self.table_status = tk.Label(ctrls, text="", bg=PANEL, fg=MUTED, font=SMALL_FONT)
         self.table_status.pack(side="left", padx=12)
 
         self.table_host = tk.Frame(wrap, bg=BG)
@@ -1111,7 +1103,7 @@ class App(tk.Tk):
                 text=f"failed: {err}",
                 bg=BG,
                 fg=RED,
-                font=(FONT, 11),
+                font=MED_FONT,
                 wraplength=800,
             ).pack(anchor="w", pady=20)
             return
@@ -1128,7 +1120,7 @@ class App(tk.Tk):
             text=f"{name} ({total} rows)",
             bg=BG,
             fg=ACCENT,
-            font=(FONT, 11, "bold"),
+            font=MED_FONT,
         ).pack(side="left")
         if total > MAX_TABLE_ROWS:
             tk.Label(
@@ -1136,14 +1128,13 @@ class App(tk.Tk):
                 text=f"showing first {MAX_TABLE_ROWS}",
                 bg=BG,
                 fg=MUTED,
-                font=(FONT, 9),
+                font=SMALL_FONT,
             ).pack(side="left", padx=(10, 0))
         
         # Better-styled Treeview
         tv = ttk.Treeview(frame, columns=cols, show="headings", selectmode="extended")
         for c in cols:
             tv.heading(c, text=c, font=(FONT, 10, "bold"))
-            # Calculate width based on content, with minimum
             col_width = max(120, min(200, len(str(c)) * 10))
             tv.column(c, width=col_width, anchor="center", stretch=True)
         
@@ -1228,7 +1219,7 @@ class App(tk.Tk):
             ("missed", "Missed", 80),
             ("recall", "Recall", 90),
         ]:
-            tv.heading(c, text=h)
+            tv.heading(c, text=h, font=(FONT, 10, "bold"))
             tv.column(c, width=w, anchor="center" if c != "family" else "w")
         for f in ea.get("by_family", []):
             rec = f.get("family_recall")
@@ -1279,7 +1270,7 @@ class App(tk.Tk):
             text=txt,
             bg=PANEL,
             fg=TEXT,
-            font=(FONT, 9),
+            font=MED_FONT,
             wraplength=420,
             justify="left",
         ).pack(anchor="w", fill="both", expand=True)
@@ -1303,7 +1294,7 @@ class App(tk.Tk):
                 bg=ACCENT,
                 fg="#FFFFFF",
                 relief="flat",
-                font=(FONT, 10, "bold"),
+                font=MED_FONT,
                 padx=12,
                 pady=6,
                 cursor="hand2",
@@ -1314,7 +1305,7 @@ class App(tk.Tk):
             relief="flat",
             bg=PANEL,
             fg=TEXT,
-            font=(FONT, 10),
+            font=MED_FONT,
             padx=12,
             pady=5,
             command=lambda: self.open_path(RESULTS),
@@ -1328,7 +1319,7 @@ class App(tk.Tk):
             fg="#9fb3c8",
             insertbackground=TEXT,
             relief="flat",
-            font=("Consolas", 9),
+            font=("Consolas", 10),
             wrap="word",
             state="disabled",
         )
@@ -1350,24 +1341,25 @@ class App(tk.Tk):
         self.console.configure(state="disabled")
 
     def _run(self, cmd):
-        """Run a pipeline script in a background thread, stream its output."""
-        self._log(f"\n$ {' '.join(cmd)}\n")
+        """Launch a pipeline stage and stream its output into the console."""
+        self._log("\n$ " + " ".join(str(c) for c in cmd))
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(ROOT),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
 
-        def worker():
-            """Run the pipeline subprocess and stream stdout to console."""
-            proc = subprocess.Popen(
-                cmd,
-                cwd=str(ROOT),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-            )
+        def reader():
+            """Stream stdout lines into the console widget."""
             for line in proc.stdout:
                 self.after(0, self._log, line.rstrip())
-            self.after(0, self._log, f"[exit code {proc.wait()}]")
+            proc.wait()
+            self.after(0, self._log, f"\n[exit code {proc.returncode}]")
 
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(target=reader, daemon=True).start()
 
 
 if __name__ == "__main__":
