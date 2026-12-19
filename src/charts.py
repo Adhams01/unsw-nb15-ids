@@ -4,24 +4,48 @@ Each figure function takes the measured results and writes one PNG into
 results/charts/. Nothing here computes metrics - it only plots values that
 were already measured, so a figure can never disagree with the tables.
 """
+
 import matplotlib
-matplotlib.use("Agg")   # headless backend: charts are written, never shown
+
+matplotlib.use("Agg")  # headless backend: charts are written, never shown
 import matplotlib.pyplot as plt
 import numpy as np
-from sklearn.metrics import confusion_matrix, precision_recall_curve, roc_curve, roc_auc_score
+from sklearn.metrics import (
+    confusion_matrix,
+    precision_recall_curve,
+    roc_auc_score,
+    roc_curve,
+)
 
 from config import CHART_COLORS, CHARTS_DIR, DARK
 
 
 def _style():
-    plt.rcParams.update({
-        "figure.facecolor": DARK, "axes.facecolor": DARK,
-        "axes.edgecolor": "#33415c", "text.color": "white",
-        "axes.labelcolor": "white", "xtick.color": "#9fb3c8",
-        "ytick.color": "#9fb3c8", "font.size": 11})
+    """Apply the shared dark-theme matplotlib style used by every chart."""
+    plt.rcParams.update(
+        {
+            "figure.facecolor": DARK,
+            "axes.facecolor": DARK,
+            "axes.edgecolor": "#33415c",
+            "text.color": "white",
+            "axes.labelcolor": "white",
+            "xtick.color": "#9fb3c8",
+            "ytick.color": "#9fb3c8",
+            "font.size": 11,
+        }
+    )
 
 
 def _save(fig, name):
+    """Save a figure to results/charts and close it.
+
+    Parameters
+    ----------
+    fig : matplotlib.figure.Figure
+        Finished figure to persist.
+    name : str
+        Output filename inside results/charts/.
+    """
     fig.tight_layout()
     fig.savefig(CHARTS_DIR / name, dpi=160, facecolor=DARK)
     plt.close(fig)
@@ -35,12 +59,18 @@ def model_comparison(results, order):
     x = np.arange(len(order))
     w = 0.25
     for i, (metric, color) in enumerate(
-            [("recall", "#3fb1e8"), ("precision", "#f4a52c"), ("f1", "#46c78c")]):
-        ax.bar(x + (i - 1) * w, [results[n][metric] for n in order], w,
-               label=metric.capitalize(), color=color)
+        [("recall", "#3fb1e8"), ("precision", "#f4a52c"), ("f1", "#46c78c")]
+    ):
+        ax.bar(
+            x + (i - 1) * w,
+            [results[n][metric] for n in order],
+            w,
+            label=metric.capitalize(),
+            color=color,
+        )
     ax.set_xticks(x)
     ax.set_xticklabels(order, rotation=25, ha="right")
-    ax.set_ylim(0.8, 1.0)   # zoomed: every model is above 0.8
+    ax.set_ylim(0.8, 1.0)  # zoomed: every model is above 0.8
     ax.set_ylabel("Score")
     ax.set_title("Model comparison on the held-out test set")
     ax.legend(facecolor=DARK)
@@ -57,14 +87,21 @@ def confusion_matrices(results, order):
         cm = np.array([[r["TN"], r["FP"]], [r["FN"], r["TP"]]])
         ax.imshow(cm, cmap="Blues")
         for (i, j), v in np.ndenumerate(cm):
-            ax.text(j, i, f"{v:,}", ha="center", va="center",
-                    color="white" if v < cm.max() * 0.6 else "#0d1420",
-                    fontweight="bold")
-        ax.set_xticks([0, 1]); ax.set_yticks([0, 1])
+            ax.text(
+                j,
+                i,
+                f"{v:,}",
+                ha="center",
+                va="center",
+                color="white" if v < cm.max() * 0.6 else "#0d1420",
+                fontweight="bold",
+            )
+        ax.set_xticks([0, 1])
+        ax.set_yticks([0, 1])
         ax.set_xticklabels(["Pred normal", "Pred attack"], fontsize=8)
         ax.set_yticklabels(["Normal", "Attack"], fontsize=8)
         ax.set_title(name, fontsize=10)
-    for ax in axes.ravel()[len(order):]:
+    for ax in axes.ravel()[len(order) :]:
         ax.axis("off")
     fig.suptitle("Confusion matrices - held-out test set", fontsize=14)
     _save(fig, "confusion_matrices.png")
@@ -78,8 +115,13 @@ def roc_curves(models, scores_test, fused_score, y_test):
     for name, color in zip(series, CHART_COLORS):
         s = fused_score if name == "Score Fusion (avg)" else scores_test[name]
         fpr, tpr, _ = roc_curve(y_test, s)
-        ax.plot(fpr, tpr, color=color, lw=2,
-                label=f"{name} ({roc_auc_score(y_test, s):.3f})")
+        ax.plot(
+            fpr,
+            tpr,
+            color=color,
+            lw=2,
+            label=f"{name} ({roc_auc_score(y_test, s):.3f})",
+        )
     ax.plot([0, 1], [0, 1], "--", color="#5c6b7f")
     ax.set_xlabel("False positive rate")
     ax.set_ylabel("True positive rate (recall)")
@@ -94,8 +136,7 @@ def feature_importance(rf_importance):
     _style()
     fig, ax = plt.subplots(figsize=(9, 7))
     top = rf_importance.head(15).iloc[::-1]
-    ax.barh([n.split("__", 1)[-1] for n in top.index], top.values,
-            color="#3fb1e8")
+    ax.barh([n.split("__", 1)[-1] for n in top.index], top.values, color="#3fb1e8")
     ax.set_title("Top 15 features - Random Forest importance")
     ax.set_xlabel("Importance")
     ax.grid(axis="x", alpha=0.2)
@@ -106,10 +147,20 @@ def vote_agreement(agreement, y_test):
     """How many models voted 'attack' for normal vs attack records."""
     _style()
     fig, ax = plt.subplots(figsize=(9, 5))
-    ax.hist(agreement[y_test.values == 0], bins=np.arange(7) - 0.5, alpha=0.7,
-            label="Actual normal", color="#46c78c")
-    ax.hist(agreement[y_test.values == 1], bins=np.arange(7) - 0.5, alpha=0.7,
-            label="Actual attack", color="#e35d6a")
+    ax.hist(
+        agreement[y_test.values == 0],
+        bins=np.arange(7) - 0.5,
+        alpha=0.7,
+        label="Actual normal",
+        color="#46c78c",
+    )
+    ax.hist(
+        agreement[y_test.values == 1],
+        bins=np.arange(7) - 0.5,
+        alpha=0.7,
+        label="Actual attack",
+        color="#e35d6a",
+    )
     ax.set_xticks(range(6))
     ax.set_xlabel("Number of models voting 'attack' (out of 5)")
     ax.set_ylabel("Records")
@@ -123,16 +174,25 @@ def threshold_curve(sweep_df, recommended_threshold):
     """Validation sweep: recall/precision/F1 vs threshold + chosen point."""
     _style()
     fig, ax = plt.subplots(figsize=(9.5, 5.5))
-    ax.plot(sweep_df["threshold"], sweep_df["recall"], color="#3fb1e8", lw=2,
-            label="Recall")
-    ax.plot(sweep_df["threshold"], sweep_df["precision"], color="#f4a52c",
-            lw=2, label="Precision")
-    ax.plot(sweep_df["threshold"], sweep_df["f1"], color="#46c78c", lw=2,
-            label="F1")
-    ax.axvline(recommended_threshold, color="white", ls="--", lw=1.5,
-               label=f"Chosen threshold {recommended_threshold:.2f}")
-    ax.axhline(0.80, color="#5c6b7f", ls=":", lw=1.2,
-               label="Precision floor 0.80")
+    ax.plot(
+        sweep_df["threshold"], sweep_df["recall"], color="#3fb1e8", lw=2, label="Recall"
+    )
+    ax.plot(
+        sweep_df["threshold"],
+        sweep_df["precision"],
+        color="#f4a52c",
+        lw=2,
+        label="Precision",
+    )
+    ax.plot(sweep_df["threshold"], sweep_df["f1"], color="#46c78c", lw=2, label="F1")
+    ax.axvline(
+        recommended_threshold,
+        color="white",
+        ls="--",
+        lw=1.5,
+        label=f"Chosen threshold {recommended_threshold:.2f}",
+    )
+    ax.axhline(0.80, color="#5c6b7f", ls=":", lw=1.2, label="Precision floor 0.80")
     ax.set_xlabel("Fusion threshold (validation set)")
     ax.set_ylabel("Score")
     ax.set_title("Threshold tuning on validation data (never on the test set)")
@@ -146,16 +206,21 @@ def operating_points(y_test, fused_score, operating, rec_thr):
     _style()
     fig, ax = plt.subplots(figsize=(7.5, 6.5))
     prec_c, rec_c, _ = precision_recall_curve(y_test, fused_score)
-    ax.plot(rec_c, prec_c, color="#a06ee8", lw=2,
-            label="Score fusion (PR curve)")
+    ax.plot(rec_c, prec_c, color="#a06ee8", lw=2, label="Score fusion (PR curve)")
     for label, color, marker, key in [
-            ("default 0.50", "#f4a52c", "o", "default_0.50"),
-            (f"tuned {rec_thr:.2f}", "#46c78c", "s",
-             f"tuned_f1_{rec_thr:.2f}")]:
+        ("default 0.50", "#f4a52c", "o", "default_0.50"),
+        (f"tuned {rec_thr:.2f}", "#46c78c", "s", f"tuned_f1_{rec_thr:.2f}"),
+    ]:
         op = operating[key]
-        ax.scatter(op["recall"], op["precision"], color=color, s=110,
-                   marker=marker, zorder=5,
-                   label=f"{label} (F1 {op['f1']:.3f})")
+        ax.scatter(
+            op["recall"],
+            op["precision"],
+            color=color,
+            s=110,
+            marker=marker,
+            zorder=5,
+            label=f"{label} (F1 {op['f1']:.3f})",
+        )
     ax.set_xlabel("Recall (attacks caught)")
     ax.set_ylabel("Precision (alerts that are real attacks)")
     ax.set_title("Precision-recall trade-off of the fused score")
@@ -174,8 +239,14 @@ def multiclass_per_class(per_class, classes):
     bars = ax.bar(classes, f1s, color="#3fb1e8")
     for b, s in zip(bars, supports):
         # support printed so a low F1 on a tiny family is read in context
-        ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 0.02,
-                f"n={int(s):,}", ha="center", fontsize=8, color="#9fb3c8")
+        ax.text(
+            b.get_x() + b.get_width() / 2,
+            b.get_height() + 0.02,
+            f"n={int(s):,}",
+            ha="center",
+            fontsize=8,
+            color="#9fb3c8",
+        )
     ax.set_ylim(0, 1.08)
     ax.set_ylabel("F1-score")
     ax.set_title("Multiclass attack-family F1 - score fusion (test set)")
@@ -199,8 +270,15 @@ def multiclass_confusion(y_test_mc, mc_fused_pred, classes):
     ax.set_yticklabels(classes, fontsize=8)
     for i in range(len(classes)):
         for j in range(len(classes)):
-            ax.text(j, i, f"{cmn[i, j]:.2f}", ha="center", va="center",
-                    fontsize=7, color="white" if cmn[i, j] < 0.6 else "#0d1420")
+            ax.text(
+                j,
+                i,
+                f"{cmn[i, j]:.2f}",
+                ha="center",
+                va="center",
+                fontsize=7,
+                color="white" if cmn[i, j] < 0.6 else "#0d1420",
+            )
     ax.set_xlabel("Predicted family")
     ax.set_ylabel("True family")
     ax.set_title("Multiclass confusion matrix (row-normalised) - score fusion")

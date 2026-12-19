@@ -8,6 +8,7 @@ to choose anything.
 
 Run:  python src/errors.py
 """
+
 import sys
 from pathlib import Path
 
@@ -16,10 +17,16 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import committee  # noqa: E402
-from config import (CAT_COLS, DROP_COLS, METRICS_DIR, TABLES_DIR, TARGET,
-                    TEST_CSV)  # noqa: E402
-from models import model_scores  # noqa: E402
+import committee
+from config import (
+    CAT_COLS,
+    DROP_COLS,
+    METRICS_DIR,
+    TABLES_DIR,
+    TARGET,
+    TEST_CSV,
+)
+from models import model_scores
 
 
 def analyse():
@@ -46,35 +53,55 @@ def analyse():
         mask = (family == cat).to_numpy()
         attacks = int((mask & (y == 1)).sum())
         missed = int((mask & fn).sum())
-        rows.append({"family": cat, "test_support": int(mask.sum()),
-                     "attacks": attacks, "missed": missed,
-                     "family_recall": (attacks - missed) / attacks
-                     if attacks else None})
+        rows.append(
+            {
+                "family": cat,
+                "test_support": int(mask.sum()),
+                "attacks": attacks,
+                "missed": missed,
+                "family_recall": (attacks - missed) / attacks if attacks else None,
+            }
+        )
     by_family = pd.DataFrame(rows).sort_values("missed", ascending=False)
     by_family.to_csv(TABLES_DIR / "error_by_family.csv", index=False)
 
     # vote bands: contested records (2-3 votes) are where errors concentrate
-    bands = [{"votes": int(v), "records": int((votes == v).sum()),
-              "missed_attacks": int(((votes == v) & fn).sum()),
-              "false_alarms": int(((votes == v) & fp).sum())}
-             for v in range(6)]
+    bands = [
+        {
+            "votes": int(v),
+            "records": int((votes == v).sum()),
+            "missed_attacks": int(((votes == v) & fn).sum()),
+            "false_alarms": int(((votes == v) & fp).sum()),
+        }
+        for v in range(6)
+    ]
 
-    out = {"threshold": threshold, "test_rows": int(len(test)),
-           "missed_attacks": int(fn.sum()), "false_alarms": int(fp.sum()),
-           "majority_missed_attacks": int(((y == 1) & (majority == 0)).sum()),
-           "by_family": rows, "vote_bands": bands,
-           "worst_family": by_family.iloc[0]["family"]}
+    out = {
+        "threshold": threshold,
+        "test_rows": len(test),
+        "missed_attacks": int(fn.sum()),
+        "false_alarms": int(fp.sum()),
+        "majority_missed_attacks": int(((y == 1) & (majority == 0)).sum()),
+        "by_family": rows,
+        "vote_bands": bands,
+        "worst_family": by_family.iloc[0]["family"],
+    }
     with open(METRICS_DIR / "error_analysis.json", "w", encoding="utf-8") as f:
         import json
+
         json.dump(out, f, indent=2)
 
-    print(f"missed {out['missed_attacks']} attacks, "
-          f"{out['false_alarms']} false alarms at threshold {threshold:.2f}")
+    print(
+        f"missed {out['missed_attacks']} attacks, "
+        f"{out['false_alarms']} false alarms at threshold {threshold:.2f}"
+    )
     for r in rows:
         if r["missed"]:
             print(f"  - {r['family']}: {r['missed']} missed of {r['attacks']}")
-    print("wrote results/metrics/error_analysis.json "
-          "and results/tables/error_by_family.csv")
+    print(
+        "wrote results/metrics/error_analysis.json "
+        "and results/tables/error_by_family.csv"
+    )
     return out
 
 

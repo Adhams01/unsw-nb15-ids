@@ -4,11 +4,9 @@ Produces per-model metrics, keeps every model's continuous score (needed
 for fusion and ROC curves) and every hard prediction (needed for majority
 voting). The test set is scored exactly once - no tuning happens here.
 """
+
 import time
 
-import numpy as np
-
-from config import TARGET
 from metrics import binary_metrics
 from models import build_models, model_scores
 from train import fit_model
@@ -46,7 +44,7 @@ def run_binary_evaluation(Xtr, y_train, Xte, y_test):
         t0 = time.time()
         s = model_scores(model, Xte)
         infer_s = time.time() - t0
-        p = (s >= 0.5).astype(int)   # untuned baseline operating point
+        p = (s >= 0.5).astype(int)  # untuned baseline operating point
 
         m = binary_metrics(y_test, p, s)
         m["train_seconds"] = round(train_s, 1)
@@ -54,8 +52,10 @@ def run_binary_evaluation(Xtr, y_train, Xte, y_test):
         m["infer_ms_per_1k"] = round(infer_s / len(Xte) * 1000 * 1000, 2)
         results[name], scores_test[name], preds_test[name] = m, s, p
         timings[name] = m["infer_ms_per_1k"]
-        print(f"[{name:>20}] acc={m['accuracy']:.4f} rec={m['recall']:.4f} "
-              f"prec={m['precision']:.4f} F1={m['f1']:.4f} "
-              f"AUC={m['roc_auc']:.4f} ({m['train_seconds']}s)")
+        print(
+            f"[{name:>20}] acc={m['accuracy']:.4f} rec={m['recall']:.4f} "
+            f"prec={m['precision']:.4f} F1={m['f1']:.4f} "
+            f"AUC={m['roc_auc']:.4f} ({m['train_seconds']}s)"
+        )
 
     return results, scores_test, preds_test, timings, models

@@ -15,6 +15,7 @@ Stages, in order:
 Every number in the report, the deck and the GUI is read back from the
 files written under results/ - nothing is retyped anywhere.
 """
+
 import json
 import platform
 import sys
@@ -25,28 +26,40 @@ from pathlib import Path
 # Allow `python src/pipeline.py` and `python -m src.pipeline` alike.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import joblib  # noqa: E402
-import matplotlib  # noqa: E402
-matplotlib.use("Agg")
-import numpy as np  # noqa: E402
-import pandas as pd  # noqa: E402
-import sklearn  # noqa: E402
+import matplotlib
 
-import charts  # noqa: E402
-import committee  # noqa: E402
-from config import (BOOTSTRAP_N, CHARTS_DIR, KNN_TRAIN_CAP, METRICS_DIR,
-                    MODELS_DIR, RESULTS, SEED, TABLES_DIR, TARGET,
-                    VAL_FRACTION)  # noqa: E402
-from data import load_split  # noqa: E402
-from ensembles import majority_vote, score_fusion  # noqa: E402
-from evaluate import run_binary_evaluation  # noqa: E402
-from explain import explain  # noqa: E402
-from features import build_preprocessor, encode_fit, encode_transform  # noqa: E402
-from multiclass import run_multiclass  # noqa: E402
-from tuning import tune_threshold  # noqa: E402
+matplotlib.use("Agg")
+import numpy as np
+import pandas as pd
+import sklearn
+
+import charts
+import committee
+from config import (
+    KNN_TRAIN_CAP,
+    METRICS_DIR,
+    RESULTS,
+    SEED,
+    TABLES_DIR,
+    TARGET,
+    VAL_FRACTION,
+)
+from data import load_split
+from ensembles import majority_vote, score_fusion
+from evaluate import run_binary_evaluation
+from explain import explain
+from features import build_preprocessor, encode_fit, encode_transform
+from multiclass import run_multiclass
+from tuning import tune_threshold
 
 
 def main():
+    """Run the full experiment: binary detection, tuning, multiclass, charts.
+
+    Reads the official UNSW-NB15 split, trains the five-model committee,
+    evaluates once on the locked test set, and writes all artefacts to
+    results/. Re-running with the same seed reproduces identical numbers.
+    """
     print("=" * 70)
     print("UNSW-NB15 IDS - Team Masters experiment run")
     print("=" * 70)
@@ -54,8 +67,7 @@ def main():
     # ---- 1+2. load and preprocess -------------------------------------
     t0 = time.time()
     train, test, cat_cols, num_cols = load_split()
-    print(f"loaded train {train.shape}, test {test.shape} "
-          f"in {time.time()-t0:.1f}s")
+    print(f"loaded train {train.shape}, test {test.shape} in {time.time() - t0:.1f}s")
 
     X_train = train[cat_cols + num_cols]
     y_train = train[TARGET].astype(int)
@@ -65,7 +77,7 @@ def main():
     pre = build_preprocessor(cat_cols, num_cols)
     print("fitting preprocessing on TRAIN only ...")
     Xtr = encode_fit(pre, X_train)
-    Xte = encode_transform(pre, X_test)   # transform only - never fit
+    Xte = encode_transform(pre, X_test)  # transform only - never fit
     feat_names = list(pre.get_feature_names_out())
     print(f"matrix after encoding: train {Xtr.shape}, test {Xte.shape}")
 
@@ -73,20 +85,25 @@ def main():
     print("\n" + "=" * 70)
     print("A. BINARY ATTACK DETECTION")
     print("=" * 70)
-    results, scores_test, preds_test, timings, models = \
-        run_binary_evaluation(Xtr, y_train, Xte, y_test)
+    results, scores_test, preds_test, timings, models = run_binary_evaluation(
+        Xtr, y_train, Xte, y_test
+    )
     names = list(models.keys())
 
     # ---- 4. ensembles ---------------------------------------------------
     mv, agreement = majority_vote(preds_test, names, y_test, timings)
     results["Majority Voting (3/5)"] = mv
-    print(f"[Majority Voting   ] acc={mv['accuracy']:.4f} "
-          f"rec={mv['recall']:.4f} F1={mv['f1']:.4f}")
+    print(
+        f"[Majority Voting   ] acc={mv['accuracy']:.4f} "
+        f"rec={mv['recall']:.4f} F1={mv['f1']:.4f}"
+    )
 
     sf, fused_score = score_fusion(scores_test, names, y_test, timings)
     results["Score Fusion (avg)"] = sf
-    print(f"[Score Fusion      ] acc={sf['accuracy']:.4f} "
-          f"rec={sf['recall']:.4f} F1={sf['f1']:.4f} AUC={sf['roc_auc']:.4f}")
+    print(
+        f"[Score Fusion      ] acc={sf['accuracy']:.4f} "
+        f"rec={sf['recall']:.4f} F1={sf['f1']:.4f} AUC={sf['roc_auc']:.4f}"
+    )
 
     # ---- 5. explainability ----------------------------------------------
     print("\n--- explainability ---")
@@ -96,15 +113,23 @@ def main():
     print("\n" + "=" * 70)
     print("B. THRESHOLD TUNING (validation split carved from training data)")
     print("=" * 70)
-    tuning, sweep_df, rec_thr, operating = tune_threshold(
-        X_train, y_train, cat_cols, num_cols, fused_score, y_test)
+    _tuning, sweep_df, rec_thr, operating = tune_threshold(
+        X_train, y_train, cat_cols, num_cols, fused_score, y_test
+    )
 
     # ---- 7. multiclass extension -----------------------------------------
     print("\n" + "=" * 70)
     print("C. MULTICLASS ATTACK-FAMILY CLASSIFICATION")
     print("=" * 70)
-    (mc_models, mc_results, mc_fused_scores, mc_fused_pred, classes,
-     per_class, y_test_mc) = run_multiclass(Xtr, train, test, Xte)
+    (
+        _mc_models,
+        _mc_results,
+        _mc_fused_scores,
+        mc_fused_pred,
+        classes,
+        per_class,
+        y_test_mc,
+    ) = run_multiclass(Xtr, train, test, Xte)
 
     # ---- 8a. save artefacts for the demo ---------------------------------
     print("\nsaving trained artefacts for the live demo ...")
@@ -137,8 +162,8 @@ def main():
         "pandas": pd.__version__,
         "numpy": np.__version__,
         "seed": SEED,
-        "train_rows": int(len(train)),
-        "test_rows": int(len(test)),
+        "train_rows": len(train),
+        "test_rows": len(test),
         "train_attack_share": float(y_train.mean()),
         "test_attack_share": float(y_test.mean()),
         "categorical_features": cat_cols,
@@ -156,8 +181,12 @@ def main():
     for p in sorted(RESULTS.rglob("*")):
         if p.is_file():
             print(" -", p.relative_to(RESULTS))
-    print("\n" + metrics_df[["accuracy", "precision", "recall", "f1",
-                               "roc_auc"]].round(4).to_string())
+    print(
+        "\n"
+        + metrics_df[["accuracy", "precision", "recall", "f1", "roc_auc"]]
+        .round(4)
+        .to_string()
+    )
 
 
 if __name__ == "__main__":

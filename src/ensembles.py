@@ -6,11 +6,12 @@ a record is flagged only when at least 3 of the 5 models agree.
 Score fusion (soft fusion): the five continuous attack scores are averaged
 into one confidence value, which is what makes threshold tuning possible.
 """
+
 import numpy as np
 
 from metrics import binary_metrics
 
-VOTE_THRESHOLD = 3   # of 5 models must vote 'attack'
+VOTE_THRESHOLD = 3  # of 5 models must vote 'attack'
 
 
 def majority_vote(preds_test, names, y_test, timings):
@@ -21,7 +22,7 @@ def majority_vote(preds_test, names, y_test, timings):
     """
     vote_stack = np.vstack([preds_test[n] for n in names])
     pred = (vote_stack.sum(axis=0) >= VOTE_THRESHOLD).astype(int)
-    agreement = vote_stack.sum(axis=0)   # kept for the agreement chart
+    agreement = vote_stack.sum(axis=0)  # kept for the agreement chart
 
     m = binary_metrics(y_test, pred)
     m["train_seconds"] = 0

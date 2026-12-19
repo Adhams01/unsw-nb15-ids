@@ -10,6 +10,6 @@ python-docx==1.2.0
 python-pptx==1.0.2
 
 # Chart previews inside the desktop app (src/gui.py)
-Pillow==11.0.0
+Pillow==13.0.0
 
 # Python 3.13 (developed and tested on 3.13.x)

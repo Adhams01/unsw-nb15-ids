@@ -5,11 +5,10 @@ to other data with transform(). Fitting on the full dataset would let test
 statistics leak into the model - the most common way IDS benchmarks get
 inflated results.
 """
+
 import numpy as np
 from sklearn.compose import ColumnTransformer
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
-
-from config import CAT_COLS
 
 
 def build_preprocessor(cat_cols, num_cols):
@@ -33,11 +32,16 @@ def build_preprocessor(cat_cols, num_cols):
     service and state values never seen in training, and a deployed detector
     must encode them as all-zeros instead of crashing.
     """
-    return ColumnTransformer([
-        ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False),
-         cat_cols),
-        ("num", StandardScaler(), num_cols),
-    ])
+    return ColumnTransformer(
+        [
+            (
+                "cat",
+                OneHotEncoder(handle_unknown="ignore", sparse_output=False),
+                cat_cols,
+            ),
+            ("num", StandardScaler(), num_cols),
+        ]
+    )
 
 
 def encode_fit(pre, X_train):

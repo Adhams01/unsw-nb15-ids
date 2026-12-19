@@ -5,6 +5,7 @@ k-NN stores the whole training set and scans it for every query, so
 therefore trained on a fixed random subsample of KNN_TRAIN_CAP rows - the
 same rows on every run because the RandomState is seeded.
 """
+
 import numpy as np
 
 from config import KNN_TRAIN_CAP, SEED
@@ -31,8 +32,7 @@ def fit_model(model, name, X, y):
     """
     fit_X, fit_y = X, y
     if name.startswith("k-NN") and len(X) > KNN_TRAIN_CAP:
-        idx = np.random.RandomState(SEED).choice(len(X), KNN_TRAIN_CAP,
-                                                 replace=False)
+        idx = np.random.RandomState(SEED).choice(len(X), KNN_TRAIN_CAP, replace=False)
         fit_X, fit_y = X[idx], y.iloc[idx]
         print(f"    [{name}] subsampled to {KNN_TRAIN_CAP:,} rows")
     model.fit(fit_X, fit_y)

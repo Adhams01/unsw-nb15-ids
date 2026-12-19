@@ -7,6 +7,7 @@
 
 Run:  python src/make_report_figures.py
 """
+
 import sys
 import warnings
 from pathlib import Path
@@ -14,18 +15,22 @@ from pathlib import Path
 warnings.filterwarnings("ignore")
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from sklearn.metrics import (average_precision_score, confusion_matrix,
-                             precision_recall_curve)
+from sklearn.metrics import (
+    average_precision_score,
+    confusion_matrix,
+    precision_recall_curve,
+)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import committee  # noqa: E402
-from config import CAT_COLS, DROP_COLS, ROOT, TARGET, TEST_CSV  # noqa: E402
-from models import model_scores  # noqa: E402
+import committee
+from config import CAT_COLS, DROP_COLS, ROOT, TARGET, TEST_CSV
+from models import model_scores
 
 FIG_DIR = ROOT / "submission" / "figures"
 
@@ -49,16 +54,27 @@ def main():
     fig, ax = plt.subplots(figsize=(4.6, 4.0))
     ax.imshow(cm, cmap="Blues")
     for (i, j), v in np.ndenumerate(cm):
-        ax.text(j, i, f"{v:,}", ha="center", va="center", fontsize=13,
-                fontweight="bold",
-                color="white" if v > cm.max() * 0.55 else "#0d1420")
-    ax.set_xticks([0, 1]); ax.set_yticks([0, 1])
+        ax.text(
+            j,
+            i,
+            f"{v:,}",
+            ha="center",
+            va="center",
+            fontsize=13,
+            fontweight="bold",
+            color="white" if v > cm.max() * 0.55 else "#0d1420",
+        )
+    ax.set_xticks([0, 1])
+    ax.set_yticks([0, 1])
     ax.set_xticklabels(["Predicted normal", "Predicted attack"], fontsize=10)
     ax.set_yticklabels(["Actual normal", "Actual attack"], fontsize=10)
     ax.set_xlabel("Predicted label")
     ax.set_ylabel("True label")
-    ax.set_title(f"UNSW-NB15 test set - score fusion @ {threshold:.2f}\n"
-                 f"(TN={tn:,}  FP={fp:,}  FN={fn:,}  TP={tp:,})", fontsize=10)
+    ax.set_title(
+        f"UNSW-NB15 test set - score fusion @ {threshold:.2f}\n"
+        f"(TN={tn:,}  FP={fp:,}  FN={fn:,}  TP={tp:,})",
+        fontsize=10,
+    )
     fig.tight_layout()
     fig.savefig(FIG_DIR / "confusion_matrix.png", dpi=200)
     plt.close(fig)
@@ -67,10 +83,10 @@ def main():
     prec, rec, _ = precision_recall_curve(y, fused)
     ap = average_precision_score(y, fused)
     fig, ax = plt.subplots(figsize=(4.6, 4.0))
-    ax.plot(rec, prec, color="#3fb1e8", lw=2,
-            label=f"Score fusion (PR-AUC = {ap:.3f})")
-    ax.axvline(0.982, color="#f4a52c", ls="--", lw=1,
-               label="Chosen operating recall ~ 0.98")
+    ax.plot(rec, prec, color="#3fb1e8", lw=2, label=f"Score fusion (PR-AUC = {ap:.3f})")
+    ax.axvline(
+        0.982, color="#f4a52c", ls="--", lw=1, label="Chosen operating recall ~ 0.98"
+    )
     ax.set_xlabel("Recall (attack coverage)")
     ax.set_ylabel("Precision (alert reliability)")
     ax.set_title("UNSW-NB15 test set - precision-recall curve", fontsize=11)

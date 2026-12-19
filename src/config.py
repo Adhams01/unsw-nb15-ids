@@ -4,6 +4,7 @@ Every path is relative to the repository root (the parent of this file's
 folder), every random choice uses SEED, and every model setting lives here so
 the whole experiment can be reviewed - and reproduced - from one place.
 """
+
 from pathlib import Path
 
 import numpy as np
@@ -23,14 +24,14 @@ for _d in (RESULTS, MODELS_DIR, CHARTS_DIR, TABLES_DIR, METRICS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
 # --- experiment settings -------------------------------------------------
-SEED = 42                 # one seed for every split, subsample and bootstrap
-TARGET = "label"          # binary target: 0 = normal, 1 = attack (positive)
+SEED = 42  # one seed for every split, subsample and bootstrap
+TARGET = "label"  # binary target: 0 = normal, 1 = attack (positive)
 MULTICLASS_TARGET = "attack_cat"
 DROP_COLS = ["id", "attack_cat", "label"]
 CAT_COLS = ["proto", "service", "state"]
 
-KNN_TRAIN_CAP = 50_000    # k-NN scans the whole train set per query; cap it
-VAL_FRACTION = 0.20       # validation share used ONLY for threshold selection
+KNN_TRAIN_CAP = 50_000  # k-NN scans the whole train set per query; cap it
+VAL_FRACTION = 0.20  # validation share used ONLY for threshold selection
 THRESHOLD_GRID = np.round(np.arange(0.05, 0.96, 0.01), 2)
 BOOTSTRAP_N = 500
 SAFETY_FIRST_PRECISION_FLOOR = 0.80

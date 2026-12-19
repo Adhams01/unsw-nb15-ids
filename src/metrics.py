@@ -6,10 +6,17 @@ computed by hand because sklearn has no direct helper; it answers "how
 much normal traffic did we leave alone", which matters as much as recall
 for a security operations centre.
 """
+
 import numpy as np
-from sklearn.metrics import (accuracy_score, average_precision_score,
-                             confusion_matrix, f1_score, precision_score,
-                             recall_score, roc_auc_score)
+from sklearn.metrics import (
+    accuracy_score,
+    average_precision_score,
+    confusion_matrix,
+    f1_score,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+)
 
 
 def binary_metrics(y_true, pred, score=None):
@@ -38,7 +45,10 @@ def binary_metrics(y_true, pred, score=None):
         "recall": recall_score(y_true, pred),
         "specificity": tn / (tn + fp),
         "f1": f1_score(y_true, pred),
-        "TN": int(tn), "FP": int(fp), "FN": int(fn), "TP": int(tp),
+        "TN": int(tn),
+        "FP": int(fp),
+        "FN": int(fn),
+        "TP": int(tp),
         "roc_auc": np.nan,
         "pr_auc": np.nan,
     }
@@ -59,8 +69,8 @@ def multiclass_metrics(y_true, pred):
         "accuracy": accuracy_score(y_true, pred),
         "macro_f1": f1_score(y_true, pred, average="macro"),
         "weighted_f1": f1_score(y_true, pred, average="weighted"),
-        "macro_precision": precision_score(y_true, pred, average="macro",
-                                           zero_division=0),
-        "macro_recall": recall_score(y_true, pred, average="macro",
-                                     zero_division=0),
+        "macro_precision": precision_score(
+            y_true, pred, average="macro", zero_division=0
+        ),
+        "macro_recall": recall_score(y_true, pred, average="macro", zero_division=0),
     }
