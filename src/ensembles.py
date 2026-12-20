@@ -11,6 +11,8 @@ import numpy as np
 
 from metrics import binary_metrics
 
+# Contributor: Yassin Sameh - ensemble methods and voting logic
+
 VOTE_THRESHOLD = 3  # of 5 models must vote 'attack'
 
 

@@ -18,6 +18,8 @@ from sklearn.inspection import permutation_importance
 
 from config import SEED, TABLES_DIR
 
+# Contributor: Yassin Farrag - explainability and feature importance
+
 
 def explain(
     models,
