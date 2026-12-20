@@ -16,18 +16,23 @@ Run:  imported by src/gui.py only - not a standalone script.
 import json
 from pathlib import Path
 
+import matplotlib
+
+matplotlib.use("Agg")  # build figures headlessly in worker threads
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from sklearn.metrics import (
     auc,
     average_precision_score,
+    confusion_matrix,
     precision_recall_curve,
     roc_curve,
 )
 
 from config import (
     CHART_COLORS,
+    CUSTOM_TABLES,
     METRICS_DIR,
     RESULTS,
     TABLES_DIR,
@@ -378,6 +383,280 @@ def _line_pr_curve(score_fn):
         ax,
         f"UNSW-NB15 test set - precision-recall @ threshold {thr:.2f}",
     )
+
+
+def _lr_coef_figure(path, title):
+    """Diverging bar of the strongest LR coefficients from a CSV."""
+    try:
+        df = pd.read_csv(path)
+    except Exception:
+        df = pd.DataFrame(columns=["feature", "coef"])
+    if df.empty:
+        fig, ax = plt.subplots(figsize=(7.0, 4.0))
+        ax.text(0.5, 0.5, "No coefficient data", ha="center", va="center",
+                color=MUTED, transform=ax.transAxes)
+        ax.axis("off")
+        return fig
+    df = df.reindex(df["coef"].abs().sort_values(ascending=False).index)
+    top = pd.concat([df.head(10), df.tail(5)]).iloc[::-1]
+    colors = [RED if c > 0 else GREEN for c in top["coef"]]
+    fig, ax = plt.subplots(figsize=(8.0, 5.0))
+    ax.barh(
+        top["feature"].astype(str).str.replace("num__", "", regex=False).str.replace("cat__", "", regex=False),
+        top["coef"],
+        color=colors,
+    )
+    ax.axvline(0, color=MUTED, lw=0.8)
+    ax.set_xlabel("log-odds contribution (red = attack)", color=TEXT)
+    ax.grid(axis="x", alpha=0.2, color=MUTED)
+    return _finish(fig, ax, title)
+
+
+def _perm_importance_figure(path, title, n=10):
+    """Top permutation-importance features from a CSV."""
+    try:
+        df = pd.read_csv(path)
+    except Exception:
+        df = pd.DataFrame(columns=["Unnamed: 0", 0])
+    if df.empty:
+        fig, ax = plt.subplots(figsize=(7.0, 4.0))
+        ax.text(0.5, 0.5, "No permutation data", ha="center", va="center",
+                color=MUTED, transform=ax.transAxes)
+        ax.axis("off")
+        return fig
+    value_col = df.columns[-1]
+    name_col = df.columns[0]
+    df = df.head(n).iloc[::-1]
+    fig, ax = plt.subplots(figsize=(8.0, 4.8))
+    ax.barh(
+        df[name_col].astype(str).str.replace("num__", "", regex=False).str.replace("cat__", "", regex=False),
+        df[value_col],
+        color=CHART_COLORS[2],
+    )
+    ax.set_xlabel(value_col, color=TEXT)
+    ax.grid(axis="x", alpha=0.2, color=MUTED)
+    return _finish(fig, ax, title)
+
+
+def custom_chart_choices():
+    """Chart keys for a custom user-data run (Session from gui_session)."""
+    return [
+        ("custom_metrics", "Model comparison - my files"),
+        ("custom_confusion", "Confusion matrix - score fusion (my files)"),
+        ("custom_roc", "ROC curves - my files"),
+        ("custom_pr", "Precision-recall - my files"),
+        ("custom_threshold", "Threshold tuning - my files"),
+        ("custom_families", "Missed attacks by family - my files"),
+        ("custom_importance", "Random Forest importance - my files"),
+        ("custom_perm_importance", "Permutation importance - my files"),
+        ("custom_lr_coef", "Logistic regression coefficients - my files"),
+        ("custom_vote_bands", "Committee agreement vs errors - my files"),
+    ]
+
+
+def _confusion_figure(y, score, threshold, title):
+    """2x2 confusion matrix at a fusion threshold."""
+    y = np.asarray(y).astype(int)
+    pred = (np.asarray(score) >= threshold).astype(int)
+    cm = confusion_matrix(y, pred, labels=[0, 1])
+    fig, ax = plt.subplots(figsize=(5.6, 4.6))
+    ax.imshow(cm, cmap="Blues")
+    for (i, j), v in np.ndenumerate(cm):
+        ax.text(
+            j,
+            i,
+            f"{v:,}",
+            ha="center",
+            va="center",
+            fontsize=13,
+            color="white" if v > cm.max() * 0.55 else TEXT,
+        )
+    ax.set_xticks([0, 1])
+    ax.set_yticks([0, 1])
+    ax.set_xticklabels(["Predicted normal", "Predicted attack"])
+    ax.set_yticklabels(["Actual normal", "Actual attack"])
+    ax.set_xlabel("predicted label", color=TEXT)
+    ax.set_ylabel("true label", color=TEXT)
+    ax.set_title(
+        f"{title}\nTN={cm[0, 0]:,}  FP={cm[0, 1]:,}  "
+        f"FN={cm[1, 0]:,}  TP={cm[1, 1]:,}",
+        fontsize=9,
+        color=TEXT,
+    )
+    for spine in ax.spines.values():
+        spine.set_color(EDGE)
+    ax.tick_params(colors=MUTED, labelsize=8)
+    fig.patch.set_facecolor(BG)
+    fig.tight_layout()
+    return fig
+
+
+def _metrics_figure(results, title):
+    """Grouped bars for every detector in a metrics dict."""
+    names = [
+        n for n in results
+        if n in {
+            "Logistic Regression",
+            "k-NN (k=5)",
+            "Linear SVM",
+            "Decision Tree",
+            "Random Forest",
+            "Majority Voting (3/5)",
+            "Score Fusion (avg)",
+        }
+    ]
+    keys = ["accuracy", "precision", "recall", "f1"]
+    labels = ["Accuracy", "Precision", "Recall", "F1"]
+    x = np.arange(len(names))
+    w = 0.2
+    fig, ax = plt.subplots(figsize=(9.0, 4.4))
+    for i, (k, lab) in enumerate(zip(keys, labels)):
+        vals = [results[n].get(k, 0) * 100 for n in names]
+        ax.bar(
+            x + (i - 1.5) * w,
+            vals,
+            w,
+            label=lab,
+            color=CHART_COLORS[i % len(CHART_COLORS)],
+        )
+    ax.set_xticks(x)
+    ax.set_xticklabels(names, rotation=25, ha="right", fontsize=8)
+    ax.set_ylabel("score (%)", color=TEXT)
+    ax.set_ylim(0, 105)
+    ax.legend(fontsize=8, facecolor=PANEL, labelcolor=TEXT)
+    ax.grid(axis="y", alpha=0.2, color=MUTED)
+    return _finish(fig, ax, title)
+
+
+def _families_figure(by_family, title):
+    """Horizontal per-family recall with missed counts."""
+    df = pd.DataFrame(by_family)
+    if df.empty:
+        df = pd.DataFrame(columns=["family", "attacks", "missed", "family_recall"])
+    df = df[df["attacks"] > 0].sort_values("family_recall")
+    fig, ax = plt.subplots(figsize=(8.0, 4.6))
+    colors = [RED if r < 0.95 else CHART_COLORS[2] for r in df["family_recall"]]
+    bars = ax.barh(df["family"], df["family_recall"] * 100, color=colors)
+    for bar, (_, row) in zip(bars, df.iterrows()):
+        ax.text(
+            bar.get_width() + 0.5,
+            bar.get_y() + bar.get_height() / 2,
+            f"{int(row['missed']):,} missed / {int(row['attacks']):,}",
+            va="center",
+            fontsize=7,
+            color=MUTED,
+        )
+    ax.set_xlabel("recall (%)", color=TEXT)
+    ax.set_xlim(0, 118)
+    ax.grid(axis="x", alpha=0.2, color=MUTED)
+    return _finish(fig, ax, title)
+
+
+def _importance_figure(series, title, n=10):
+    """Horizontal bar of the top-n feature importances."""
+    if series is None or len(series) == 0:
+        fig, ax = plt.subplots(figsize=(7.0, 4.0))
+        ax.text(0.5, 0.5, "No importance data", ha="center", va="center",
+                color=MUTED, transform=ax.transAxes)
+        ax.axis("off")
+        return fig
+    top = series.head(n).iloc[::-1]
+    fig, ax = plt.subplots(figsize=(7.5, 4.6))
+    ax.barh(
+        [str(i).replace("num__", "").replace("cat__", "") for i in top.index],
+        top.values,
+        color=ACCENT,
+    )
+    ax.set_xlabel("importance", color=TEXT)
+    ax.grid(axis="x", alpha=0.2, color=MUTED)
+    return _finish(fig, ax, title)
+
+
+def _vote_bands_figure(bands, title):
+    """Missed attacks / false alarms per committee vote count."""
+    df = pd.DataFrame(bands)
+    fig, ax = plt.subplots(figsize=(7.0, 4.0))
+    x = np.arange(len(df))
+    ax.bar(x - 0.2, df["missed_attacks"], 0.4, label="missed attacks", color=RED)
+    ax.bar(x + 0.2, df["false_alarms"], 0.4, label="false alarms", color=CHART_COLORS[1])
+    ax.set_xticks(x)
+    ax.set_xticklabels([f"{int(v)}/5" for v in df["votes"]])
+    ax.set_xlabel("models voting attack", color=TEXT)
+    ax.set_ylabel("flows", color=TEXT)
+    ax.legend(fontsize=8, facecolor=PANEL, labelcolor=TEXT)
+    ax.grid(axis="y", alpha=0.2, color=MUTED)
+    return _finish(fig, ax, title)
+
+
+def build_custom(key, session):
+    """Build a chart for a custom user-data Session."""
+    scores = session.ensure_scores()
+    if key == "custom_metrics":
+        return _metrics_figure(
+            session.results, "My files - five-model committee and fusion"
+        )
+    if key == "custom_confusion":
+        return _confusion_figure(
+            scores["y"],
+            scores["fused"],
+            session.threshold,
+            f"Score fusion @ {session.threshold:.2f} - my files",
+        )
+    if key == "custom_roc":
+        return _line_roc_curves(lambda: scores)
+    if key == "custom_pr":
+        return _line_pr_curve(lambda: scores)
+    if key == "custom_threshold":
+        df = session.sweep
+        if df is None or df.empty:
+            fig, ax = plt.subplots(figsize=(7.0, 4.0))
+            ax.text(0.5, 0.5, "No threshold sweep data", ha="center",
+                    va="center", color=MUTED, transform=ax.transAxes)
+            ax.axis("off")
+            return fig
+        fig, ax = plt.subplots(figsize=(7.5, 4.2))
+        ax.plot(df["threshold"], df["recall"] * 100, color=ACCENT, lw=2, label="Recall")
+        ax.plot(df["threshold"], df["precision"] * 100, color=CHART_COLORS[1],
+                lw=2, label="Precision")
+        ax.plot(df["threshold"], df["f1"] * 100, color=CHART_COLORS[2], lw=2, label="F1")
+        ax.axvline(session.threshold, color=RED, ls="--", lw=1.5,
+                   label=f"chosen {session.threshold:.2f}")
+        ax.set_xlabel("fusion threshold", color=TEXT)
+        ax.set_ylabel("score (%)", color=TEXT)
+        ax.legend(fontsize=8, facecolor=PANEL, labelcolor=TEXT)
+        ax.grid(alpha=0.2, color=MUTED)
+        return _finish(fig, ax, "Threshold tuning on the user's validation split")
+    if key == "custom_families":
+        return _families_figure(
+            session.error.get("by_family", []),
+            "Missed attacks by family - my files",
+        )
+    if key == "custom_importance":
+        series = session.importance.get("rf_importance")
+        if series is None:
+            try:
+                series = pd.read_csv(
+                    CUSTOM_TABLES / "rf_feature_importance.csv", index_col=0
+                ).iloc[:, 0]
+            except Exception:
+                series = None
+        return _importance_figure(series, "Random Forest feature importance - my files")
+    if key == "custom_perm_importance":
+        return _perm_importance_figure(
+            CUSTOM_TABLES / "permutation_importance.csv",
+            "Permutation importance - my files",
+        )
+    if key == "custom_lr_coef":
+        return _lr_coef_figure(
+            CUSTOM_TABLES / "lr_coefficients.csv",
+            "Logistic regression coefficients - my files",
+        )
+    if key == "custom_vote_bands":
+        return _vote_bands_figure(
+            session.error.get("vote_bands", []),
+            "Errors by committee agreement - my files",
+        )
+    raise KeyError(f"unknown custom chart: {key}")
 
 
 def build(key, score_fn=None):

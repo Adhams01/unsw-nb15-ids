@@ -17,7 +17,15 @@ from sklearn.inspection import permutation_importance
 from config import SEED, TABLES_DIR
 
 
-def explain(models, feat_names, Xte, y_test):
+def explain(
+    models,
+    feat_names,
+    Xte,
+    y_test,
+    tables_dir=TABLES_DIR,
+    n_perm=4_000,
+    n_repeats=2,
+):
     """Compute and save the three explainability analyses.
 
     Parameters
@@ -27,9 +35,13 @@ def explain(models, feat_names, Xte, y_test):
     feat_names : list[str]
         ColumnTransformer output names.
     Xte : array-like
-        Encoded test matrix (a 10k subsample is used for permutation).
+        Encoded test matrix (a subsample is used for permutation).
     y_test : pandas.Series
         Test labels.
+    tables_dir : pathlib.Path, optional
+        Where the importance CSVs are written (GUI custom runs use this).
+    n_perm : int, optional
+        Maximum number of test rows used for permutation importance.
 
     Returns
     -------
@@ -40,32 +52,31 @@ def explain(models, feat_names, Xte, y_test):
     imp = pd.Series(rf.feature_importances_, index=feat_names).sort_values(
         ascending=False
     )
-    imp.head(20).to_csv(TABLES_DIR / "rf_feature_importance.csv")
+    imp.head(20).to_csv(tables_dir / "rf_feature_importance.csv")
     print("top RF features:", list(imp.head(8).index))
 
     lr = models["Logistic Regression"]
     coef = pd.Series(lr.coef_[0], index=feat_names)
     pd.DataFrame({"feature": coef.index, "coef": coef.values}).sort_values(
         "coef"
-    ).to_csv(TABLES_DIR / "lr_coefficients.csv", index=False)
+    ).to_csv(tables_dir / "lr_coefficients.csv", index=False)
     print("LR top attack drivers:", list(coef.nlargest(5).index))
     print("LR top normal drivers:", list(coef.nsmallest(5).index))
 
-    # 10k rows x 3 repeats is enough for a stable ranking without shuffling
-    # all 194 columns across all 82k test rows
+    # A subsample keeps the permutation step cheap on smaller/custom datasets.
     rng = np.random.RandomState(SEED)
-    sub = rng.choice(len(Xte), min(10_000, len(Xte)), replace=False)
+    sub = rng.choice(len(Xte), min(n_perm, len(Xte)), replace=False)
     pi = permutation_importance(
         rf,
         Xte[sub],
         y_test.iloc[sub],
-        n_repeats=3,
+        n_repeats=n_repeats,
         random_state=SEED,
         scoring="f1",
         n_jobs=-1,
     )
     pi_s = pd.Series(pi.importances_mean, index=feat_names).sort_values(ascending=False)
-    pi_s.head(20).to_csv(TABLES_DIR / "permutation_importance.csv")
+    pi_s.head(20).to_csv(tables_dir / "permutation_importance.csv")
     print("top permutation features:", list(pi_s.head(8).index))
 
     return {"rf_importance": imp, "permutation": pi_s}

@@ -150,6 +150,7 @@ class App(ctk.CTk):
         self.geometry("1420x900")
         self.minsize(1180, 760)
         self.configure(fg_color=BG)
+        self.report_callback_exception = self._report_exception
 
         self.session = Session()
         self.rng = np.random.RandomState(42)
@@ -324,6 +325,15 @@ class App(ctk.CTk):
         self._status(f"Project data not loaded: {msg}")
         self.show_page("dashboard")
 
+    def _log_crash(self, where, exc):
+        """Append a UI-thread crash to results/gui_errors.log for debugging."""
+        try:
+            path = RESULTS / "gui_errors.log"
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(f"\n=== {where} ===\n{exc}\n")
+        except OSError:
+            pass
+
     def _poll_ui(self):
         """Run UI callbacks posted by worker threads."""
         try:
@@ -331,10 +341,11 @@ class App(ctk.CTk):
                 fn, args = self._ui_q.get_nowait()
                 try:
                     fn(*args)
-                except Exception:  # noqa: BLE001 - keep the UI alive
+                except Exception as exc:  # noqa: BLE001 - keep the UI alive
                     import traceback
 
                     traceback.print_exc()
+                    self._log_crash(getattr(fn, "__name__", str(fn)), exc)
         except queue.Empty:
             pass
         finally:
@@ -343,6 +354,19 @@ class App(ctk.CTk):
     def _post(self, fn, *args):
         """Thread-safe UI callback."""
         self._ui_q.put((fn, args))
+
+    def _report_exception(self, exc, val, tb):
+        """Tk event-handler hook: log crashes instead of dying silently."""
+        import traceback
+
+        text = "".join(traceback.format_exception(exc, val, tb))
+        try:
+            path = RESULTS / "gui_errors.log"
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(f"\n=== tk callback ===\n{text}\n")
+        except OSError:
+            pass
+        messagebox.showerror("UI error", f"Something went wrong - details saved to {path}")
 
     def show_page(self, key):
         """Swap the content area to the named page and highlight nav."""
@@ -1051,18 +1075,21 @@ class App(ctk.CTk):
             lbl.pack(side="left", padx=10, expand=True, fill="x")
 
             def choose():
-                path = filedialog.askopenfilename(
-                    title="Choose " + label,
-                    filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
-                )
-                if not path:
-                    return
-                if is_train:
-                    self.train_path = path
-                    lbl.configure(text=path, text_color=TEXT)
-                else:
-                    self.test_path = path
-                    lbl.configure(text=path, text_color=TEXT)
+                try:
+                    path = filedialog.askopenfilename(
+                        title="Choose " + label,
+                        filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
+                    )
+                    if not path:
+                        return
+                    if is_train:
+                        self.train_path = path
+                        lbl.configure(text=Path(path).name, text_color=TEXT)
+                    else:
+                        self.test_path = path
+                        lbl.configure(text=Path(path).name, text_color=TEXT)
+                except Exception as exc:  # noqa: BLE001
+                    messagebox.showerror("File dialog error", str(exc))
 
             ctk.CTkButton(row, text="Choose CSV", width=130, height=32, command=choose).pack(
                 side="right", padx=12
@@ -1129,7 +1156,9 @@ class App(ctk.CTk):
                 )
                 self._q.put(("done", None))
             except Exception as exc:  # noqa: BLE001
-                self._q.put(("error", str(exc)))
+                import traceback
+                tb = traceback.format_exc()
+                self._q.put(("error", f"{exc}\n\n{tb}"))
 
         threading.Thread(target=worker, daemon=True).start()
         self._poll_custom()
@@ -1406,7 +1435,7 @@ class App(ctk.CTk):
             text_color=TEXT,
         )
         entry.pack(side="left", fill="x", expand=True)
-        entry.bind("<KeyRelease>", lambda _e: self._refresh_table_list(self.search_var.get()))
+        entry.bind("<KeyRelease>", lambda _e: self._refresh_tables(self.search_var.get()))
         ctk.CTkButton(
             body, text="Refresh", command=self._refresh_tables
         ).pack(side="left", padx=6)
@@ -2066,11 +2095,19 @@ class App(ctk.CTk):
             checkmark_color=ACCENT,
         )
         self.include_mc.pack(anchor="w", pady=(0, 8))
+        btn_row = ctk.CTkFrame(body, fg_color="transparent")
+        btn_row.pack(fill="x")
         self.run_btn = ctk.CTkButton(
-            body, text="Run pipeline", font=self.F_BODY_BOLD, height=42,
+            btn_row, text="Run pipeline", font=self.F_BODY_BOLD, height=42,
             command=self._start_pipeline,
         )
-        self.run_btn.pack(fill="x")
+        self.run_btn.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.open_results_btn = ctk.CTkButton(
+            btn_row, text="Open results folder", font=self.F_BODY, height=42,
+            fg_color=SURFACE2, hover_color="#22314c",
+            command=lambda: self._open_path(RESULTS),
+        )
+        self.open_results_btn.pack(side="right", padx=(6, 0))
         self.progress = ctk.CTkProgressBar(body, height=12, corner_radius=6)
         self.progress.pack(fill="x", pady=(10, 2))
         self.progress.set(0)
@@ -2144,7 +2181,9 @@ class App(ctk.CTk):
                     )
                 self._q.put(("done", None))
             except Exception as exc:  # noqa: BLE001
-                self._q.put(("error", str(exc)))
+                import traceback
+                tb = traceback.format_exc()
+                self._q.put(("error", f"{exc}\n\n{tb}"))
 
         threading.Thread(target=worker, daemon=True).start()
         self._poll_pipeline()

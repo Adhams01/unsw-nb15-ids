@@ -23,6 +23,32 @@ python src/gui.py                   # desktop app (everything from one window)
 Or double-click **`launch_gui.bat`** (desktop app) or **`run_project.bat`**
 (one-click menu for every stage).
 
+### Desktop app
+
+`python src/gui.py` (or `launch_gui.bat`) opens a customtkinter console with:
+
+- **Dashboard** - fusion/voting KPIs, live figures (model comparison, confusion
+  matrix, ROC, threshold tuning, family errors, feature importance), insights
+  and an explainability/metadata summary.
+- **Analyze Flow** - pick a real test flow, see all five model scores and votes,
+  the 3/5 majority decision, the mean score against the tuned threshold, the
+  ground truth after you reveal it, and a per-flow permutation explanation.
+- **My Data** - choose your own train/test CSVs, train the same five-model
+  committee, tune on a validation split, and analyze/chart your files. The run
+  is mirrored to `results/user_run/`.
+- **Charts** - figures are generated live from the active dataset (no saved
+  PNGs); switch between the official results and your custom run.
+- **Tables** - searchable, sortable browser for every metric table/JSON.
+- **Error Analysis** - missed attacks/false alarms by family, vote bands,
+  operating points, bootstrap CIs and an analyst read.
+- **Explainability** - global RF/permutation/LR views plus per-flow permutation
+  explanations for the fused committee.
+- **Run Pipeline** - runs `pipeline.py` in a worker thread with stage progress,
+  a live log and a results summary (optional multiclass extension).
+
+There is no separate About page: the dashboard carries the project context and
+the run page carries provenance.
+
 > **One command reproduces the main result:** `python src/pipeline.py`
 > trains the committee, tunes the threshold on validation data, evaluates
 > once on the locked test set, and writes every metric, chart and saved
@@ -67,8 +93,9 @@ Secondary: `attack_cat` multiclass extension (10 families).
 │   ├── errors.py         misses/false alarms by family and vote band
 │   ├── demo.py           live voting demo on real test flows
 │   ├── make_report_figures.py  confusion matrix + PR curve for the report
-│   ├── gui.py            desktop app (tkinter IDS console)
+│   ├── gui.py            desktop console (customtkinter)
 │   ├── gui_charts.py     on-demand matplotlib figures for the console
+│   ├── gui_session.py    project/custom data session, scoring, explanations
 │   └── pipeline.py       main() - runs every stage in order
 ├── results/              generated outputs (gitignored, reproducible)
 │   ├── charts/  tables/  metrics/  models/

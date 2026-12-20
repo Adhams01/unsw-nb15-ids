@@ -39,7 +39,16 @@ from models import build_models, model_scores
 from train import fit_all
 
 
-def tune_threshold(X_train_df, y_train, cat_cols, num_cols, fused_score_test, y_test):
+def tune_threshold(
+    X_train_df,
+    y_train,
+    cat_cols,
+    num_cols,
+    fused_score_test,
+    y_test,
+    metrics_dir=METRICS_DIR,
+    tables_dir=TABLES_DIR,
+):
     """Sweep the fusion threshold on validation; apply winners to test.
 
     Parameters
@@ -52,12 +61,14 @@ def tune_threshold(X_train_df, y_train, cat_cols, num_cols, fused_score_test, y_
         Column groups for the second preprocessor.
     fused_score_test, y_test : ndarray, Series
         Test-set fused score and labels (scored exactly once).
+    metrics_dir, tables_dir : pathlib.Path, optional
+        Where the sweep and tuning record are written. The GUI points these
+        at a custom-run folder instead of the official results/ tree.
 
     Returns
     -------
     dict
-        Full tuning record written to results/metrics/threshold_tuning.json;
-        also returns the recommended threshold float.
+        Full tuning record; also returns the recommended threshold float.
     """
     idx_tr, idx_val = train_test_split(
         np.arange(len(X_train_df)),
@@ -97,7 +108,7 @@ def tune_threshold(X_train_df, y_train, cat_cols, num_cols, fused_score_test, y_
         for t in THRESHOLD_GRID
     ]
     sweep_df = pd.DataFrame(sweep)
-    sweep_df.to_csv(TABLES_DIR / "threshold_sweep_validation.csv", index=False)
+    sweep_df.to_csv(tables_dir / "threshold_sweep_validation.csv", index=False)
 
     best_f1 = sweep_df.loc[sweep_df["f1"].idxmax()]
     # safety-first point: highest recall keeping validation precision above
@@ -144,7 +155,7 @@ def tune_threshold(X_train_df, y_train, cat_cols, num_cols, fused_score_test, y_
         "bootstrap_ci_95": ci,
         "bootstrap_resamples": BOOTSTRAP_N,
     }
-    with open(METRICS_DIR / "threshold_tuning.json", "w") as f:
+    with open(metrics_dir / "threshold_tuning.json", "w") as f:
         json.dump(record, f, indent=2)
     return record, sweep_df, rec_thr, operating
 

@@ -20,7 +20,11 @@ MODELS_DIR = RESULTS / "models"
 CHARTS_DIR = RESULTS / "charts"
 TABLES_DIR = RESULTS / "tables"
 METRICS_DIR = RESULTS / "metrics"
-for _d in (RESULTS, MODELS_DIR, CHARTS_DIR, TABLES_DIR, METRICS_DIR):
+CUSTOM_ROOT = RESULTS / "user_run"
+CUSTOM_METRICS = CUSTOM_ROOT / "metrics"
+CUSTOM_TABLES = CUSTOM_ROOT / "tables"
+for _d in (RESULTS, MODELS_DIR, CHARTS_DIR, TABLES_DIR, METRICS_DIR,
+           CUSTOM_METRICS, CUSTOM_TABLES):
     _d.mkdir(parents=True, exist_ok=True)
 
 # --- experiment settings -------------------------------------------------
