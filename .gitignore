@@ -42,3 +42,6 @@ Desktop.ini
 ~$*
 *.tmp
 NUL
+*.docx
+*.pptx
+MISSING_FILES.txt
