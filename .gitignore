@@ -19,7 +19,6 @@ data/
 # Submission working files and staging (local only)
 not_to_submit/
 submission/
-GroupNN_ProjectTitle/
 
 # Generated document working files
 tmp/

@@ -1,0 +1,30 @@
+MISSING FILES — complete these before zipping
+==============================================
+
+[ ] report.pdf          — export the final report from Word (max 4 pages)
+                          Source: "../Technical Report.DOCX" (parent folder)
+
+[ ] slides.pptx         — build the viva deck (10 min presentation)
+                          Guide was in ../drafts/SLIDES_GUIDE.md (deleted)
+
+[ ] AI_declaration.pdf  — all 4 members sign, then export as PDF
+                          Source: "../AI_declaration.docx" (parent folder)
+
+==============================================
+PRESENT AND CORRECT:
+
+[OK] README.md          — purpose, data source, folder guide, setup,
+                          commands, expected outputs, reproduce command
+[OK] code/*.py          — 21 modules, synced with src/
+[OK] code/requirements.txt — pinned versions (PySide6 for GUI)
+[--] code/data/         — intentionally absent: UNSW-NB15 is ~2.5 GB,
+                          cannot be redistributed; README has download link
+
+==============================================
+AFTER ALL 3 PDFs EXIST:
+
+1. Zip the CONTENTS of this folder (report.pdf, slides.pptx,
+   README.md, AI_declaration.pdf, code/) — files at zip root,
+   no nested folder, no second zip inside.
+2. Name it: GroupNN_ProjectTitle.zip  (NN = your group number)
+3. Upload ONE copy to Canvas before Dec 21, 23:59 Cairo time.
