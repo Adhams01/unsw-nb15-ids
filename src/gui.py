@@ -1,2282 +1,2343 @@
-"""UNSW-NB15 IDS console - a customtkinter desktop app.
+"""UNSW-NB15 IDS desktop console built with Qt.
 
-Run:  python src/gui.py        (or double-click launch_gui.bat)
+Run ``python src/gui.py`` or double-click ``launch_gui.bat``.
 
-Pages
-  Dashboard       headline KPIs, live charts, insights, explainability summary
-  Analyze Flow    score real test flows with the five-model committee
-  My Data         train the same 5 models on the user's own train/test CSVs
-  Charts          figures generated live from the active dataset (no saved PNGs)
-  Tables          searchable/sortable browser for every metric table and JSON
-  Error Analysis  missed attacks / false alarms by family, vote band and threshold
-  Explainability  global importances + per-flow permutation explanations
-  Run Pipeline    run pipeline.py in-process with stage progress and a live log
-
-The app never uses a static PNG: every figure is drawn with matplotlib on
-demand. The About page was removed on purpose - the dashboard carries the
-project context and the run page carries the provenance.
+The application has no About page and no raw tkinter interface.  Dashboard,
+flow analysis, charts, tables, error analysis, explainability and pipeline
+controls all operate on the same active :class:`gui_session.Session`.
 """
 
 import contextlib
 import json
 import os
 import queue
-import subprocess
 import sys
 import threading
-import tkinter as tk
+import traceback
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
-
-import os
 
 os.environ.setdefault("LOKY_MAX_CPU_COUNT", "4")
 
-import customtkinter as ctk
-
 import matplotlib
 
-matplotlib.use("TkAgg")
-from matplotlib.backends.backend_tkagg import (
-    FigureCanvasTkAgg,
-    NavigationToolbar2Tk,
-)
-
+matplotlib.use("Agg")
 import numpy as np
 import pandas as pd
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QScrollArea,
+    QSpinBox,
+    QSplitter,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import gui_charts
 import pipeline
 from config import (
-    CUSTOM_METRICS,
     CUSTOM_ROOT,
-    CUSTOM_TABLES,
-    METRICS_DIR,
     RESULTS,
-    TABLES_DIR,
+    SEED,
     TARGET,
+    TEST_CSV,
+    TRAIN_CSV,
 )
-from gui_session import Session
+from gui_session import FUSION_NAME, MAJORITY_NAME, Session
+from gui_widgets import (
+    ACCENT,
+    ACCENT_2,
+    AMBER,
+    APP_STYLESHEET,
+    BORDER,
+    GREEN,
+    MUTED,
+    PANEL_ALT,
+    RED,
+    TEXT,
+    ChartView,
+    DataTable,
+    ScoreGauge,
+    TableCell,
+    badge,
+    button,
+    card,
+    font,
+    kpi,
+    label,
+    nav_button,
+    progress,
+)
 
-ctk.set_appearance_mode("dark")
-ctk.set_default_color_theme("blue")
-
-# ---------------------------------------------------------------- theme ----
-BG, SURFACE, SURFACE2 = "#0b1020", "#121a2e", "#182238"
-BORDER, TEXT, MUTED = "#26344d", "#e9eef8", "#93a4bd"
-ACCENT, ACCENT2 = "#4da6ff", "#7c5cff"
-GREEN, RED, AMBER = "#34d399", "#f87171", "#fbbf24"
-FONT = "Segoe UI"
-
-
-def _font(size, weight="normal"):
-    return ctk.CTkFont(family=FONT, size=size, weight=weight)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-PAGES = {
-    "dashboard": "Dashboard",
-    "analyze": "Analyze Flow",
-    "mydata": "My Data",
-    "charts": "Charts",
-    "tables": "Tables",
-    "errors": "Error Analysis",
-    "explain": "Explainability",
-    "pipeline": "Run Pipeline",
-}
-PAGE_SUBS = {
-    "dashboard": "Headline results, live figures and the security read",
-    "analyze": "Run the five-model committee on real test flows",
-    "mydata": "Train the same five models on your own train/test CSVs",
-    "charts": "Generate figures live from the active dataset",
-    "tables": "Search, sort and inspect every metric table and JSON",
-    "errors": "Missed attacks, false alarms, vote bands and operating points",
-    "explain": "Global importances and per-flow permutation explanations",
-    "pipeline": "Run the experiment in-process with stage progress",
-}
-
-MAX_TABLE_ROWS = 500
-FLOW_FIELDS = [
-    "dur", "proto", "service", "state", "sbytes", "dbytes", "rate", "sttl",
-    "dttl", "sload", "dload", "sinpkt", "dinpkt", "tcprtt", "synack",
-    "ct_state_ttl", "ct_dst_ltm", "ct_srv_dst",
+PAGES = [
+    ("dashboard", "Dashboard"),
+    ("analyze", "Analyze Flow"),
+    ("mydata", "My CSVs"),
+    ("charts", "Charts"),
+    ("tables", "Tables"),
+    ("errors", "Error Analysis"),
+    ("explain", "Explainability"),
+    ("pipeline", "Run Pipeline"),
 ]
+PAGE_SUBS = {
+    "dashboard": "A focused view of the five-model committee and its security trade-offs",
+    "analyze": "Inspect one flow, both committee decisions and the features behind them",
+    "mydata": "Train the same five models on your own train/test CSV files",
+    "charts": "Generate figures on demand from the active CSV run — never from saved PNGs",
+    "tables": "Search, sort and inspect metrics and rows from the active run",
+    "errors": "Find missed attacks, false alarms and the flows that need analyst review",
+    "explain": "Global feature evidence and local explanations for individual flows",
+    "pipeline": "Run the official experiment with a visual stage tracker",
+}
 STAGES = [
     ("load", "Load data"),
     ("prep", "Preprocess (train-only fit)"),
-    ("train", "Train and evaluate 5 models"),
+    ("train", "Train and evaluate five models"),
     ("ensembles", "Majority voting + score fusion"),
     ("explain", "Explainability"),
-    ("tune", "Threshold tuning"),
-    ("multiclass", "Multiclass extension"),
-    ("save", "Save artefacts + charts"),
-    ("charts", "Export figures/tables"),
+    ("tune", "Threshold tuning on validation"),
+    ("error", "Error analysis"),
+    ("multiclass", "Optional multiclass extension"),
+    ("save", "Save committee and artefacts"),
+    ("charts", "Export figures and tables"),
     ("done", "Complete"),
 ]
-_STAGE_FRACTION = {key: i / max(len(STAGES) - 1, 1) for i, (key, _) in enumerate(STAGES)}
+STAGE_FRACTION = {
+    key: index / max(len(STAGES) - 1, 1) for index, (key, _) in enumerate(STAGES)
+}
+MAX_TABLE_ROWS = 500
+CHART_DESCRIPTIONS = {
+    "metrics": "Compare the five classifiers with majority voting and tuned score fusion.",
+    "class_distribution": "Check the normal/attack balance in the active train and test data.",
+    "threshold": "The threshold is selected on validation data, not on the test set.",
+    "confusion:fusion": "Raw TN, FP, FN and TP counts at the active fusion threshold.",
+    "roc": "Ranking quality for each of the five models and the fused score.",
+    "pr": "Precision–recall trade-off with the actual selected operating point.",
+    "family_errors": "Which attack families contribute the most missed detections.",
+    "vote_bands": "Errors grouped by how many of the five models voted attack.",
+    "rf_importance": "Random Forest feature importance from the active fitted model.",
+    "permutation_importance": "Held-out permutation importance computed for the active model.",
+    "lr_coefficients": "Signed logistic-regression drivers for attack and normal predictions.",
+}
 
 
-class App(ctk.CTk):
-    """Main window: sidebar navigation, header, one page at a time."""
+def _clear_layout(layout):
+    """Remove all widgets and nested layouts from a Qt layout."""
+    while layout.count():
+        item = layout.takeAt(0)
+        widget = item.widget()
+        child_layout = item.layout()
+        if widget is not None:
+            widget.deleteLater()
+        elif child_layout is not None:
+            _clear_layout(child_layout)
 
-    def __init__(self):
-        """Build the window shell, theme, session handle and first page."""
+
+class App(QMainWindow):
+    """Main Qt window with sidebar navigation and one scrollable page at a time."""
+
+    def __init__(self, auto_boot=True):
+        """Build the window and optionally load the official project in a worker."""
         super().__init__()
-        self.F_TITLE = _font(24, "bold")
-        self.F_H1 = _font(19, "bold")
-        self.F_BODY = _font(13)
-        self.F_BODY_BOLD = _font(13, "bold")
-        self.F_SMALL = _font(12)
-        self.F_SMALL_BOLD = _font(12, "bold")
-        self.F_MICRO = _font(10)
-        self.F_MONO = _font(12)
-        self.F_MONO_BOLD = _font(12, "bold")
-        self.F_NAV = _font(13)
-        self.F_NAV_BOLD = _font(13, "bold")
-        self.title("UNSW-NB15 IDS Console - Team Masters")
-        self.geometry("1420x900")
-        self.minsize(1180, 760)
-        self.configure(fg_color=BG)
-        self.report_callback_exception = self._report_exception
-
         self.session = Session()
-        self.rng = np.random.RandomState(42)
+        self.rng = np.random.RandomState(SEED)
         self.current = "dashboard"
         self._ui_q = queue.Queue()
         self._busy = False
-        self._last = None
-        self._explain_token = 0
-        self._current_chart = None
-        self._table_rows = []
-        self._table_cols = []
-        self._table_sort = None
-        self._table_desc = False
-        self._table_map = {}
-        self._table_buttons = {}
-        self._table_name = None
-        self._table_token = 0
+        self._job_token = 0
+        self._page_token = 0
         self._chart_token = 0
+        self._table_token = 0
+        self._flow_explain_token = 0
+        self._explain_page_token = 0
+        self._error_examples_token = 0
+        self._session_generation = 0
+        self._last_flow = None
+        self._explain_selected_position = None
+        self._page_widgets = {}
+        self._page_generations = {}
+        self._building_page = None
+        self.train_path = ""
+        self.test_path = ""
+        self._pipeline_log_lines = []
+        self._custom_log_lines = []
+        self._custom_state = {
+            "status": "Idle — choose both files when you are ready.",
+            "color": MUTED,
+            "progress": 0,
+            "running": False,
+            "summary": None,
+            "log_visible": True,
+        }
+        self._pipeline_state = {
+            "status": "Idle — the official dataset and saved committee are used when available.",
+            "color": MUTED,
+            "progress": 0,
+            "running": False,
+            "summary": None,
+            "stages": {key: "Pending" for key, _title in STAGES},
+            "include_mc": False,
+            "log_visible": True,
+        }
+        self._table_map = {}
+        self._table_path = None
+        self._current_chart_key = None
+        self._build_window()
+        self._poll_timer = QTimer(self)
+        self._poll_timer.timeout.connect(self._poll_ui)
+        self._poll_timer.start(80)
+        if auto_boot:
+            QTimer.singleShot(100, self._boot)
 
-        self._style()
-        self._build_chrome()
-        self.after(120, self._boot)
-        self.after(100, self._poll_ui)
+    # ---------------------------------------------------------- chrome ---
+    def _build_window(self):
+        """Create the sidebar, header and scrollable page host."""
+        self.setWindowTitle("UNSW-NB15 IDS — Five-model console")
+        self.resize(1440, 900)
+        self.setMinimumSize(1180, 760)
+        self.setStyleSheet(APP_STYLESHEET)
+        central = QWidget(self)
+        self.setCentralWidget(central)
+        root = QHBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-    # ---------------------------------------------------------- chrome ----
-    def _style(self):
-        """Global ttk styling for tables and scrollbars."""
-        style = ttk.Style(self)
-        style.theme_use("clam")
-        style.configure(
-            "Treeview",
-            background=SURFACE,
-            fieldbackground=SURFACE,
-            foreground=TEXT,
-            rowheight=30,
-            borderwidth=0,
-            font=(FONT, 11),
-        )
-        style.configure(
-            "Treeview.Heading",
-            background=SURFACE2,
-            foreground=TEXT,
-            relief="flat",
-            font=(FONT, 11, "bold"),
-        )
-        style.map(
-            "Treeview",
-            background=[("selected", "#24406b")],
-            foreground=[("selected", TEXT)],
-        )
-        style.configure("Vertical.TScrollbar", background=SURFACE2, troughcolor=BG)
+        sidebar = QFrame(central)
+        sidebar.setObjectName("Sidebar")
+        sidebar.setFixedWidth(238)
+        side_layout = QVBoxLayout(sidebar)
+        side_layout.setContentsMargins(16, 22, 16, 16)
+        side_layout.setSpacing(5)
+        side_layout.addWidget(label("IDS / CONSOLE", 22, ACCENT, True))
+        side_layout.addWidget(label("UNSW-NB15", 15, TEXT, True))
+        side_layout.addWidget(label("Five models · two fusion rules", 10, MUTED, wrap=True))
+        side_layout.addSpacing(18)
+        side_layout.addWidget(label("WORKSPACE", 9, MUTED, True))
+        self.nav_buttons = {}
+        for key, title in PAGES:
+            nav = nav_button(title, lambda checked=False, k=key: self.show_page(k), sidebar)
+            side_layout.addWidget(nav)
+            self.nav_buttons[key] = nav
+        side_layout.addStretch(1)
 
-    def _build_chrome(self):
-        """Sidebar + header + scrollable page holder."""
-        side = ctk.CTkFrame(self, width=248, fg_color=SURFACE, corner_radius=0, border_width=0)
-        side.pack(side="left", fill="y")
-        side.pack_propagate(False)
+        source_card = QFrame(sidebar)
+        source_card.setObjectName("Inset")
+        source_layout = QVBoxLayout(source_card)
+        source_layout.setContentsMargins(12, 10, 12, 10)
+        source_layout.addWidget(label("ACTIVE DATA SOURCE", 9, MUTED, True))
+        self.source_name = label("Loading…", 11, TEXT, True, wrap=True)
+        self.source_meta = label("", 9, MUTED, wrap=True)
+        source_layout.addWidget(self.source_name)
+        source_layout.addWidget(self.source_meta)
+        side_layout.addWidget(source_card)
+        side_layout.addWidget(button("Run pipeline", lambda: self.show_page("pipeline"), secondary=True, parent=sidebar))
+        side_layout.addWidget(button("Use my CSVs", lambda: self.show_page("mydata"), secondary=True, parent=sidebar))
 
-        ctk.CTkLabel(side, text="IDS", font=_font(28, "bold"), text_color=ACCENT).pack(
-            anchor="w", padx=20, pady=(26, 0)
-        )
-        ctk.CTkLabel(side, text="UNSW-NB15 Console", font=self.F_H1, text_color=TEXT).pack(
-            anchor="w", padx=20
-        )
-        ctk.CTkLabel(
-            side,
-            text="Team Masters · intrusion detection",
-            font=self.F_SMALL,
-            text_color=MUTED,
-            wraplength=210,
-            justify="left",
-        ).pack(anchor="w", padx=20, pady=(2, 12))
-        ctk.CTkFrame(side, height=1, fg_color=BORDER).pack(fill="x", padx=18, pady=6)
+        main = QWidget(central)
+        main_layout = QVBoxLayout(main)
+        main_layout.setContentsMargins(24, 18, 24, 18)
+        main_layout.setSpacing(10)
+        header = QWidget(main)
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(0, 0, 0, 0)
+        title_layout = QVBoxLayout()
+        title_layout.setSpacing(2)
+        self.page_title = label("", 22, TEXT, True)
+        self.page_sub = label("", 11, MUTED, wrap=True)
+        title_layout.addWidget(self.page_title)
+        title_layout.addWidget(self.page_sub)
+        header_layout.addLayout(title_layout, 1)
+        self.back_dashboard_button = button("← Dashboard", lambda: self.show_page("dashboard"), secondary=True)
+        self.back_dashboard_button.setToolTip("Return to the Dashboard")
+        header_layout.addWidget(self.back_dashboard_button, 0, Qt.AlignTop)
+        self.back_dashboard_button.hide()
+        self.status_pill = badge("Ready", GREEN)
+        self.status_pill.setAlignment(Qt.AlignCenter)
+        header_layout.addWidget(self.status_pill, 0, Qt.AlignTop)
+        main_layout.addWidget(header)
 
-        ctk.CTkLabel(side, text="NAVIGATION", font=self.F_MICRO, text_color=MUTED).pack(
-            anchor="w", padx=24, pady=(12, 6)
-        )
-        self.nav = {}
-        for key, label in PAGES.items():
-            btn = ctk.CTkButton(
-                side,
-                text=label,
-                fg_color="transparent",
-                hover_color=SURFACE2,
-                text_color=MUTED,
-                font=self.F_NAV,
-                anchor="w",
-                height=40,
-                corner_radius=10,
-                border_width=0,
-                command=lambda k=key: self.show_page(k),
-            )
-            btn.pack(fill="x", padx=12, pady=2)
-            self.nav[key] = btn
+        self.scroll = QScrollArea(main)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.page_host = QWidget()
+        self.page_layout = QVBoxLayout(self.page_host)
+        self.page_layout.setContentsMargins(0, 0, 0, 0)
+        self.page_layout.setSpacing(12)
+        self.scroll.setWidget(self.page_host)
+        main_layout.addWidget(self.scroll, 1)
+        root.addWidget(sidebar)
+        root.addWidget(main, 1)
 
-        side.columnconfigure(0, weight=1)
-        side.rowconfigure(4, weight=1)
+    def _page_wrap(self):
+        """Create and retain a page container for navigation and background work."""
+        key = self._building_page or self.current
+        wrap = QWidget()
+        wrap.setObjectName(f"Page_{key}")
+        layout = QVBoxLayout(wrap)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        self.page_layout.addWidget(wrap)
+        self._page_widgets[key] = wrap
+        self._page_generations[key] = self._session_generation
+        wrap.hide()
+        return wrap, layout
 
-        card = ctk.CTkFrame(side, fg_color=SURFACE2, corner_radius=12, border_width=1, border_color=BORDER)
-        card.pack(fill="x", padx=16, pady=(12, 8))
-        ctk.CTkLabel(card, text="DATA SOURCE", font=self.F_MICRO, text_color=MUTED).pack(
-            anchor="w", padx=12, pady=(10, 2)
-        )
-        self.source_name = ctk.CTkLabel(
-            card, text="Loading...", font=self.F_SMALL_BOLD, text_color=TEXT,
-            wraplength=200, justify="left",
-        )
-        self.source_name.pack(anchor="w", padx=12)
-        self.source_meta = ctk.CTkLabel(
-            card, text="", font=self.F_MICRO, text_color=MUTED, wraplength=200, justify="left"
-        )
-        self.source_meta.pack(anchor="w", padx=12, pady=(2, 10))
+    def _invalidate_page_callbacks(self):
+        """Invalidate page-local workers without cancelling pipeline/CSV jobs."""
+        self._page_token += 1
+        self._chart_token += 1
+        self._table_token += 1
+        self._flow_explain_token += 1
+        self._explain_page_token += 1
+        self._error_examples_token += 1
 
-        btns = ctk.CTkFrame(side, fg_color="transparent")
-        btns.pack(fill="x", padx=16, pady=(0, 10))
-        ctk.CTkButton(
-            btns, text="Run pipeline", height=32, command=lambda: self.show_page("pipeline")
-        ).pack(fill="x", pady=3)
-        ctk.CTkButton(
-            btns, text="Use my own CSVs", height=32, fg_color=SURFACE2,
-            hover_color="#22314c", command=lambda: self.show_page("mydata"),
-        ).pack(fill="x", pady=3)
+    def _session_changed(self):
+        """Invalidate stale page workers and refresh the visible data page.
 
-        main = ctk.CTkFrame(self, fg_color=BG, corner_radius=0, border_width=0)
-        main.pack(side="left", fill="both", expand=True)
-        head = ctk.CTkFrame(main, fg_color=BG)
-        head.pack(fill="x", padx=22, pady=(18, 4))
-        self.page_title = ctk.CTkLabel(head, text="", font=self.F_TITLE, text_color=TEXT, anchor="w")
-        self.page_title.pack(anchor="w")
-        self.page_sub = ctk.CTkLabel(head, text="", font=self.F_BODY, text_color=MUTED, anchor="w")
-        self.page_sub.pack(anchor="w", pady=(2, 0))
+        CSV and pipeline pages render from retained state instead of being
+        destroyed, so a background run can finish while another page is open.
+        """
+        self._session_generation += 1
+        self._invalidate_page_callbacks()
+        self._last_flow = None
+        self._explain_selected_position = None
+        if self.current == "mydata" and hasattr(self, "custom_status"):
+            self._render_custom_state()
+            self._page_generations[self.current] = self._session_generation
+        elif self.current == "pipeline" and hasattr(self, "pipeline_status"):
+            self._render_pipeline_state()
+            self._page_generations[self.current] = self._session_generation
+        else:
+            self.show_page(self.current, force=True)
 
-        self.status_pill = ctk.CTkLabel(
-            head, text="Ready", font=self.F_SMALL_BOLD, text_color=GREEN,
-            fg_color=SURFACE2, corner_radius=12, padx=12, pady=6,
-        )
-        self.status_pill.pack(side="right", pady=(14, 0))
-
-        self.content = ctk.CTkScrollableFrame(
-            main,
-            fg_color=BG,
-            corner_radius=0,
-            scrollbar_button_color=SURFACE2,
-            scrollbar_button_hover_color=ACCENT,
-        )
-        self.content.pack(fill="both", expand=True, padx=18, pady=(8, 18))
-
-    def _boot(self):
-        """Load the saved project committee/artifacts, then show the dashboard."""
-        self._status("Loading committee and test set ...")
-
-        def work():
-            """Load models off the UI thread so the window stays responsive."""
+    def show_page(self, key, force=False):
+        """Switch pages without destroying their widgets or run results."""
+        if key not in dict(PAGES):
+            return
+        cached = self._page_widgets.get(key)
+        generation_changed = cached is not None and self._page_generations.get(key) != self._session_generation
+        needs_build = force or cached is None or generation_changed
+        if needs_build:
+            if force or generation_changed:
+                self._invalidate_page_callbacks()
+            if cached is not None:
+                self.page_layout.removeWidget(cached)
+                cached.deleteLater()
+                self._page_widgets.pop(key, None)
+                self._page_generations.pop(key, None)
+            self._building_page = key
             try:
-                self.session.load_project()
-                self._post(self._boot_done, None)
-            except Exception as exc:  # noqa: BLE001 - surface a friendly error
-                self._post(self._boot_failed, str(exc))
+                getattr(self, f"page_{key}")()
+            finally:
+                self._building_page = None
+        self.current = key
+        for page_key, widget in self._page_widgets.items():
+            widget.setVisible(page_key == key)
+        cached = self._page_widgets.get(key)
+        if cached is not None:
+            cached.show()
+        for name, nav in self.nav_buttons.items():
+            nav.setChecked(name == key)
+        self.page_title.setText(dict(PAGES)[key])
+        self.page_sub.setText(PAGE_SUBS[key])
+        self.back_dashboard_button.setVisible(key != "dashboard")
+        self.scroll.verticalScrollBar().setValue(0)
+        if key == "mydata" and hasattr(self, "custom_status"):
+            self._render_custom_state()
+        elif key == "pipeline" and hasattr(self, "pipeline_status"):
+            self._render_pipeline_state()
 
-        threading.Thread(target=work, daemon=True).start()
-        self.show_page("dashboard")
-
-    def _boot_done(self, _unused):
-        """UI-thread callback after the committee finishes loading."""
-        self._update_source_card()
-        self._status("Project data loaded · results/")
-        if self.current == "dashboard":
-            self.show_page("dashboard")
-
-    def _boot_failed(self, msg):
-        """UI-thread callback when the committee cannot be loaded."""
-        self._status(f"Project data not loaded: {msg}")
-        self.show_page("dashboard")
-
-    def _log_crash(self, where, exc):
-        """Append a UI-thread crash to results/gui_errors.log for debugging."""
-        try:
-            path = RESULTS / "gui_errors.log"
-            with open(path, "a", encoding="utf-8") as f:
-                f.write(f"\n=== {where} ===\n{exc}\n")
-        except OSError:
-            pass
+    # ------------------------------------------------------- thread pump --
+    def _post(self, callback, *args):
+        """Post a UI callback from a worker thread."""
+        self._ui_q.put((callback, args))
 
     def _poll_ui(self):
-        """Run UI callbacks posted by worker threads."""
+        """Apply worker callbacks on Qt's UI thread."""
         try:
             while True:
-                fn, args = self._ui_q.get_nowait()
+                callback, args = self._ui_q.get_nowait()
                 try:
-                    fn(*args)
+                    callback(*args)
                 except Exception as exc:  # noqa: BLE001 - keep the UI alive
-                    import traceback
-
                     traceback.print_exc()
-                    self._log_crash(getattr(fn, "__name__", str(fn)), exc)
+                    self._log_crash(getattr(callback, "__name__", str(callback)), exc)
         except queue.Empty:
             pass
-        finally:
-            self.after(80, self._poll_ui)
 
-    def _post(self, fn, *args):
-        """Thread-safe UI callback."""
-        self._ui_q.put((fn, args))
-
-    def _report_exception(self, exc, val, tb):
-        """Tk event-handler hook: log crashes instead of dying silently."""
-        import traceback
-
-        text = "".join(traceback.format_exception(exc, val, tb))
+    def _log_crash(self, where, exc):
+        """Write a local diagnostic without exposing it in the UI."""
         try:
             path = RESULTS / "gui_errors.log"
-            with open(path, "a", encoding="utf-8") as f:
-                f.write(f"\n=== tk callback ===\n{text}\n")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(f"\n=== {where} ===\n{exc}\n")
         except OSError:
             pass
-        messagebox.showerror("UI error", f"Something went wrong - details saved to {path}")
 
-    def show_page(self, key):
-        """Swap the content area to the named page and highlight nav."""
-        self.current = key
-        self._explain_token += 1
-        for child in self.content.winfo_children():
-            child.destroy()
-        for name, btn in self.nav.items():
-            active = name == key
-            btn.configure(
-                fg_color=SURFACE2 if active else "transparent",
-                text_color=ACCENT if active else MUTED,
-                font=self.F_NAV_BOLD if active else self.F_NAV,
-            )
-        self.page_title.configure(text=PAGES[key])
-        self.page_sub.configure(text=PAGE_SUBS[key])
-        getattr(self, f"page_{key}")()
-
-    def _style_label(self, label, color=TEXT, font=None):
-        label.configure(text_color=color, font=font or self.F_BODY)
-
-    # -------------------------------------------------------- helpers ----
-    def card(self, parent, title, sub=""):
-        """Return (outer_frame, body_frame) for a titled panel."""
-        box = ctk.CTkFrame(
-            parent, fg_color=SURFACE, corner_radius=14, border_width=1, border_color=BORDER
+    def _status(self, text, color=MUTED):
+        """Update the small status pill."""
+        self.status_pill.setText(text)
+        self.status_pill.setStyleSheet(
+            f"background: {PANEL_ALT}; border: 1px solid {BORDER}; "
+            f"border-radius: 6px; padding: 5px 9px; color: {color}; font-weight: 600;"
         )
-        head = ctk.CTkFrame(box, fg_color=SURFACE)
-        head.pack(fill="x", padx=16, pady=(12, 2))
-        ctk.CTkLabel(head, text=title, font=self.F_BODY_BOLD, text_color=TEXT).pack(side="left")
-        if sub:
-            ctk.CTkLabel(
-                head, text=sub, font=self.F_SMALL, text_color=MUTED
-            ).pack(side="right")
-        body = ctk.CTkFrame(box, fg_color=SURFACE)
-        body.pack(fill="both", expand=True, padx=16, pady=(0, 14))
-        return box, body
 
-    def kpi(self, parent, label, value, sub="", accent=ACCENT):
-        """One KPI tile: label, large value, caption."""
-        box = ctk.CTkFrame(
-            parent, fg_color=SURFACE2, corner_radius=12, border_width=1, border_color=BORDER
-        )
-        ctk.CTkLabel(box, text=label, font=self.F_SMALL, text_color=MUTED).pack(
-            anchor="w", padx=14, pady=(12, 0)
-        )
-        ctk.CTkLabel(box, text=value, font=_font(24, "bold"), text_color=accent).pack(
-            anchor="w", padx=14
-        )
-        if sub:
-            ctk.CTkLabel(box, text=sub, font=self.F_SMALL, text_color=MUTED).pack(
-                anchor="w", padx=14, pady=(2, 12)
-            )
-        return box
-
-    def _empty_state(self, parent, title, text, button_text=None, command=None):
-        box, body = self.card(parent, title, "Nothing to show yet")
-        ctk.CTkLabel(
-            body, text=text, font=self.F_BODY, text_color=MUTED, wraplength=760,
-            justify="left",
-        ).pack(anchor="w", pady=18)
-        if button_text and command:
-            ctk.CTkButton(
-                body, text=button_text, command=command, height=34
-            ).pack(anchor="w", pady=(6, 0))
-        return box
-
-    def _pct(self, value, digits=1):
-        return "n/a" if value is None or (isinstance(value, float) and np.isnan(value)) else f"{float(value) * 100:.{digits}f}%"
-
-    def _num(self, value):
-        return "n/a" if value is None else f"{int(value):,}"
-
-    def _score_fn(self):
-        """Cached scores for the active session (heavy for project mode)."""
-        return self.session.ensure_scores()
-
-    def _embed_chart(self, parent, fig):
-        host = tk.Frame(parent, bg=SURFACE)
-        host.pack(fill="both", expand=True)
-        canvas = FigureCanvasTkAgg(fig, master=host)
-        canvas.get_tk_widget().pack(fill="both", expand=True)
-        toolbar = NavigationToolbar2Tk(canvas, host, pack_toolbar=False)
-        toolbar.update()
-        toolbar.pack(fill="x")
-
-    def _draw_chart(self, parent, key, on_done=None, custom=None):
-        """Build a figure in a worker thread and embed it when ready."""
-        busy = ctk.CTkLabel(
-            parent, text="drawing ...", font=self.F_SMALL, text_color=MUTED
-        )
-        busy.pack(pady=40)
+    # ------------------------------------------------------------ boot ---
+    def _boot(self):
+        """Load the official committee without blocking the window."""
+        if self._busy:
+            return
+        self._busy = True
+        self._job_token += 1
+        token = self._job_token
+        boot_session = Session()
+        self._status("Loading…", AMBER)
 
         def work():
             try:
-                is_custom = self.session.mode == "custom" if custom is None else custom
-                if is_custom:
-                    fig = gui_charts.build_custom(key, self.session)
-                else:
-                    fig = gui_charts.build(key, self._score_fn)
-                err = None
-            except Exception as exc:  # noqa: BLE001 - show, don't crash
-                fig, err = None, exc
-            self._post(self._chart_ready, parent, busy, fig, err, on_done)
+                boot_session.load_project()
+                self._post(self._boot_done, token, boot_session)
+            except Exception as exc:  # noqa: BLE001
+                self._post(self._boot_failed, token, str(exc))
+
+        threading.Thread(target=work, daemon=True).start()
+        self.show_page("dashboard")
+
+    def _boot_done(self, token, boot_session):
+        """Finish official project loading if no newer job replaced it."""
+        if token != self._job_token:
+            return
+        self._busy = False
+        self.session = boot_session
+        self._update_source_card()
+        self._status("Ready", GREEN)
+        self._session_changed()
+
+    def _boot_failed(self, token, message):
+        """Show a useful empty state when official artefacts are absent."""
+        if token != self._job_token:
+            return
+        self._busy = False
+        self._update_source_card()
+        self._status("Official data unavailable", RED)
+        if self.current == "dashboard":
+            self.show_page("dashboard")
+        self.page_sub.setText(f"Official data unavailable: {message}")
+
+    def _update_source_card(self):
+        """Refresh the sidebar's active source label."""
+        if self.session._loaded:
+            self.source_name.setText(self.session.name)
+            self.source_meta.setText(
+                f"{len(self.session.test):,} test flows · threshold {self.session.threshold:.2f}"
+            )
+        else:
+            self.source_name.setText("No data loaded")
+            self.source_meta.setText("Run the pipeline or choose your CSVs")
+
+    def _load_official(self):
+        """Switch back to the official project from a background worker."""
+        if self._busy:
+            return
+        self._busy = True
+        self._job_token += 1
+        token = self._job_token
+        self._status("Loading official data…", AMBER)
+
+        def work():
+            try:
+                official_session = Session()
+                official_session.load_project()
+                self._post(self._official_loaded, token, official_session)
+            except Exception as exc:  # noqa: BLE001
+                self._post(self._official_failed, token, str(exc))
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _chart_ready(self, parent, busy, fig, err, on_done):
-        if not parent.winfo_exists():
+    def _official_loaded(self, token, official_session=None):
+        """Finish switching to official data after a complete load."""
+        if token != self._job_token:
             return
-        busy.destroy()
-        if err is not None:
-            ctk.CTkLabel(
-                parent, text=f"chart failed: {err}", font=self.F_SMALL,
-                text_color=RED, wraplength=600, justify="left",
-            ).pack(pady=24)
-        else:
-            self._embed_chart(parent, fig)
-        if on_done:
-            on_done()
+        if official_session is not None:
+            self.session = official_session
+        self._busy = False
+        self._update_source_card()
+        self._status("Official data ready", GREEN)
+        self._session_changed()
+        self.show_page("dashboard")
 
-    def _status(self, msg, color=MUTED):
-        self.page_sub.configure(text=msg)
-        self.status_pill.configure(text="Ready", text_color=color)
+    def _official_failed(self, token, message):
+        """Report an official-data loading failure."""
+        if token != self._job_token:
+            return
+        self._busy = False
+        self._status("Load failed", RED)
+        QMessageBox.warning(self, "Could not load official data", message)
 
-    def _update_source_card(self):
-        if self.session._loaded:
-            self.source_name.configure(text=self.session.name)
-            self.source_meta.configure(
-                text=f"{len(self.session.test):,} test flows · "
-                f"threshold {self.session.threshold:.2f}"
-            )
-        else:
-            self.source_name.configure(text="No data loaded")
-            self.source_meta.configure(text="Run the pipeline or load your CSVs")
+    # ---------------------------------------------------------- helpers --
+    def _page_empty(self, layout, title, text, primary_text=None, primary_command=None):
+        """Add a consistent empty state with an actionable button."""
+        frame, body = card(layout.parentWidget(), title, "Nothing to show yet")
+        body.addWidget(label(text, 12, MUTED, wrap=True))
+        if primary_text and primary_command:
+            body.addWidget(button(primary_text, primary_command, primary=True))
+        layout.addWidget(frame)
+        return frame
 
-    def _reload_project(self):
-        if self.session.mode == "custom":
-            messagebox.showinfo(
-                "Custom data active",
-                "You are currently analyzing your own CSVs. Run the official "
-                "pipeline on the My Data page or restart the app to return to "
-                "the project results.",
-            )
+    def _kpi_grid(self, items, columns=4, parent=None):
+        """Create a responsive grid of headline metric tiles."""
+        host = parent or QWidget()
+        grid = QGridLayout(host)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(10)
+        for index, (title, value, subtitle, accent) in enumerate(items):
+            grid.addWidget(kpi(host, title, value, subtitle, accent), index // columns, index % columns)
+        for column in range(columns):
+            grid.setColumnStretch(column, 1)
+        return host
+
+    def _pct(self, value, digits=1):
+        """Format a metric as a percentage, tolerating missing values."""
+        try:
+            if value is None or np.isnan(float(value)):
+                return "n/a"
+            return f"{float(value) * 100:.{digits}f}%"
+        except (TypeError, ValueError):
+            return "n/a"
+
+    def _num(self, value):
+        """Format a count without failing on missing values."""
+        try:
+            if value is None or np.isnan(float(value)):
+                return "—"
+            return f"{int(value):,}"
+        except (TypeError, ValueError):
+            return str(value)
+
+    def _operating(self):
+        """Return the active tuned operating point or the default fusion metrics."""
+        threshold = float(self.session.threshold or 0.5)
+        points = self.session.tuning.get("test_operating_points", {})
+        return points.get(f"tuned_f1_{threshold:.2f}", self.session.results.get(FUSION_NAME, {}))
+
+    def _fusion_error_rate(self):
+        """Return fusion errors, test rows and their dataset-level rate."""
+        operating = self._operating()
+        error = self.session.error or {}
+        fp = operating.get("FP", error.get("false_alarms", 0)) or 0
+        fn = operating.get("FN", error.get("missed_attacks", 0)) or 0
+        total = len(self.session.test) if self.session.test is not None else 0
+        if not total:
+            return int(fp + fn), 0, None
+        return int(fp + fn), total, int(fp + fn) / total
+
+    def _truth_details(self, result):
+        """Describe ground truth and each committee outcome without a reveal step."""
+        truth = "attack" if int(result["truth"]) == 1 else "normal"
+
+        def outcome(predicted):
+            predicted = str(predicted).lower()
+            if predicted == truth:
+                return "correct"
+            if truth == "attack":
+                return f"missed attack (predicted {predicted}; false negative)"
+            return f"false alarm (predicted {predicted}; false positive)"
+
+        majority = outcome(result["decision"])
+        fusion = outcome(result["fusion_decision"])
+        color = GREEN if majority == "correct" and fusion == "correct" else RED
+        return truth, majority, fusion, color
+
+    def _set_badge(self, widget, text, color):
+        """Set badge text and semantic color."""
+        widget.setText(text)
+        widget.setStyleSheet(
+            f"background: {PANEL_ALT}; border: 1px solid {color}; border-radius: 6px; "
+            f"padding: 5px 9px; color: {color}; font-weight: 700;"
+        )
+
+    def _draw_chart(self, parent_layout, key, height=320):
+        """Generate a chart in a worker and embed it as a Qt canvas."""
+        parent = parent_layout.parentWidget()
+        host = QFrame(parent)
+        host.setObjectName("PreviewCard")
+        host_layout = QVBoxLayout(host)
+        host_layout.setContentsMargins(8, 8, 8, 8)
+        loading = label("Generating from the active session…", 10, MUTED)
+        host_layout.addWidget(loading)
+        parent_layout.addWidget(host)
+        token = self._page_token
+        generation = self._session_generation
+
+        def work():
+            try:
+                figure = gui_charts.build_session(key, self.session)
+                self._post(self._chart_ready, host, loading, figure, token, generation, height)
+            except Exception as exc:  # noqa: BLE001
+                self._post(self._chart_error, host, loading, str(exc), token, generation)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _chart_ready(self, host, loading, figure, token, generation, height=320):
+        """Embed a generated figure if its page and session are still current."""
+        if token != self._page_token or generation != self._session_generation:
             return
         try:
-            self.session.load_project()
-            self._update_source_card()
-            self._status("Project data reloaded")
-            self.show_page(self.current)
-        except Exception as exc:  # noqa: BLE001
-            messagebox.showerror("Reload failed", str(exc))
-
-    def _reload_data(self):
-        if self.session.mode == "custom":
-            messagebox.showinfo(
-                "Custom data active",
-                "Your custom run is active. Choose new files on My Data to replace it.",
-            )
+            _clear_layout(host.layout())
+            host.layout().addWidget(ChartView(figure, host, height=height, toolbar=True))
+        except RuntimeError:
             return
-        self._reload_project()
 
-    # ---------------------------------------------------------- dashboard --
+    def _chart_error(self, host, loading, message, token, generation):
+        """Show a chart error without crashing the page."""
+        if token != self._page_token or generation != self._session_generation:
+            return
+        try:
+            loading.setText(f"Chart could not be generated: {message}")
+            loading.setStyleSheet(f"color: {RED};")
+        except RuntimeError:
+            pass
+
+    def _open_path(self, path):
+        """Open a local folder or file using the operating system."""
+        try:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Could not open path", str(exc))
+
+    # -------------------------------------------------------- dashboard --
+    def _dashboard_page_links(self, layout):
+        """Provide one visible shortcut to every other workspace page."""
+        frame, body = card(layout.parentWidget(), "Open a workspace", "Jump directly to any page")
+        grid_host = QWidget()
+        grid = QGridLayout(grid_host)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(8)
+        destinations = [(key, title) for key, title in PAGES if key != "dashboard"]
+        for index, (key, title) in enumerate(destinations):
+            grid.addWidget(
+                button(title, lambda checked=False, k=key: self.show_page(k), secondary=True),
+                index // 3,
+                index % 3,
+            )
+        for column in range(3):
+            grid.setColumnStretch(column, 1)
+        body.addWidget(grid_host)
+        layout.addWidget(frame)
+
     def page_dashboard(self):
-        wrap = ctk.CTkFrame(self.content, fg_color=BG)
-        wrap.pack(fill="both", expand=True)
+        """Show only the decision-critical dashboard content."""
+        wrap, layout = self._page_wrap()
+        self._dashboard_page_links(layout)
         if not self.session._loaded:
-            self._empty_state(
-                wrap,
-                "No data loaded",
-                "Run the pipeline to regenerate results/, or use My Data to "
-                "train the five-model committee on your own train/test CSVs.",
-                "Open My Data",
+            self._page_empty(
+                layout,
+                "Start with a dataset",
+                "Load the official project or train the same five-model committee on your own CSVs. "
+                "The dashboard will then show fusion, voting and error trade-offs from that active run.",
+                "Choose my CSVs",
                 lambda: self.show_page("mydata"),
             )
+            layout.addWidget(button("Run official pipeline", lambda: self.show_page("pipeline"), secondary=True))
             return
 
-        m = self.session.results
-        t = self.session.tuning
-        e = self.session.error
-        thr = float(t.get("recommended_threshold", 0.55))
-        ops = t.get("test_operating_points", {})
-        op = ops.get(f"tuned_f1_{thr:.2f}") or m.get("Score Fusion (avg)", {})
-        fus = m.get("Score Fusion (avg)", {})
-        maj = m.get("Majority Voting (3/5)", {})
-
-        box, body = self.card(
-            wrap,
-            "Network intrusion detection, explained",
-            f"{self.session.name} · 5 models · 3/5 majority vote · score fusion · "
-            f"validation-tuned threshold {thr:.2f}",
+        threshold = float(self.session.threshold)
+        operating = self._operating()
+        fusion = self.session.results.get(FUSION_NAME, {})
+        majority = self.session.results.get(MAJORITY_NAME, {})
+        fp = operating.get("FP", fusion.get("FP", 0))
+        tn = operating.get("TN", fusion.get("TN", 0))
+        fpr = fp / (tn + fp) if (tn + fp) else 0
+        hero, body = card(wrap, "Five models. Two ways to decide.", self.session.name)
+        body.addWidget(
+            label(
+                "Each model produces an attack score and a vote. Majority voting flags a flow when "
+                "at least 3 of 5 vote attack; score fusion averages the five scores and compares "
+                f"the mean with the validation-tuned threshold ({threshold:.2f}). "
+                "This page deliberately keeps one comparison chart; detailed ROC, PR and error views are in their own pages.",
+                11,
+                TEXT,
+                wrap=True,
+            )
         )
-        row = ctk.CTkFrame(body, fg_color=SURFACE)
-        row.pack(fill="x")
-        ctk.CTkLabel(
-            row,
-            text=(
-                "Five classifiers are trained once on the official split. Their "
-                "hard votes are combined 3-of-5, their continuous scores are "
-                "averaged, and the mean reaches a threshold chosen on a "
-                "validation split that never touches the test set. Explainability "
-                "shows which flow features drive each verdict."
-            ),
-            font=self.F_BODY,
-            text_color=TEXT,
-            wraplength=940,
-            justify="left",
-        ).pack(side="left", padx=14, pady=14)
-        btns = ctk.CTkFrame(row, fg_color=SURFACE)
-        btns.pack(side="right", padx=14)
-        ctk.CTkButton(
-            btns, text="Run pipeline", height=34, command=lambda: self.show_page("pipeline")
-        ).pack(fill="x", pady=3)
-        ctk.CTkButton(
-            btns, text="Use my own CSVs", height=34, fg_color=SURFACE2,
-            hover_color="#22314c", command=lambda: self.show_page("mydata"),
-        ).pack(fill="x", pady=3)
+        actions = QWidget()
+        actions_layout = QHBoxLayout(actions)
+        actions_layout.setContentsMargins(0, 0, 0, 0)
+        actions_layout.addWidget(button("Analyze a flow", lambda: self.show_page("analyze"), primary=True))
+        actions_layout.addWidget(button("Generate charts", lambda: self.show_page("charts"), secondary=True))
+        actions_layout.addWidget(button("Use my CSVs", lambda: self.show_page("mydata"), secondary=True))
+        actions_layout.addStretch(1)
+        body.addWidget(actions)
+        layout.addWidget(hero)
 
-        kpis = ctk.CTkFrame(body, fg_color=SURFACE)
-        kpis.pack(fill="x", pady=(12, 0))
-        fp = op.get("FP", fus.get("FP", 0))
-        tn = op.get("TN", fus.get("TN", 0))
-        fpr = fp / (tn + fp) if (tn + fp) else 0
         items = [
-            ("Score fusion F1", f"{op.get('f1', fus.get('f1', 0)) * 100:.1f}%", "tuned operating point"),
-            ("Attack recall", f"{op.get('recall', fus.get('recall', 0)) * 100:.1f}%", f"{self._num(op.get('FN', fus.get('FN')))} attacks missed"),
-            ("False alarms", self._num(fp), f"{fpr * 100:.1f}% of normal flows"),
-            ("Voting recall", f"{maj.get('recall', 0) * 100:.1f}%", "3 of 5 models vote attack"),
+            ("Fusion F1", self._pct(operating.get("f1", fusion.get("f1"))), f"tuned threshold {threshold:.2f}", ACCENT),
+            ("Attack recall", self._pct(operating.get("recall", fusion.get("recall"))), f"{self._num(operating.get('FN', fusion.get('FN')))} missed attacks", GREEN),
+            ("False alarms", self._num(fp), f"{fpr * 100:.1f}% of normal flows", AMBER),
+            ("Voting recall", self._pct(majority.get("recall")), "3 of 5 models vote attack", ACCENT_2),
         ]
-        for i, (lab, val, sub) in enumerate(items):
-            self.kpi(kpis, lab, val, sub).grid(
-                row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0), pady=12
-            )
-            kpis.columnconfigure(i, weight=1)
+        layout.addWidget(self._kpi_grid(items))
 
-        how = ctk.CTkFrame(wrap, fg_color=BG)
-        how.pack(fill="x", pady=(12, 0))
-        box, body = self.card(how, "How the detector works", "the supervisor's requirements")
-        steps = [
-            ("1 · Five models", "Logistic Regression, k-NN, Linear SVM, Decision Tree, Random Forest."),
-            ("2 · Majority voting", "Each model votes attack/normal; ≥3 of 5 flags an attack."),
-            ("3 · Score fusion", "The five attack scores are averaged into one confidence."),
-            ("4 · Explainability", "RF importance, permutation importance and LR coefficients."),
-        ]
-        for i, (title, text) in enumerate(steps):
-            tile = ctk.CTkFrame(body, fg_color=SURFACE2, corner_radius=10)
-            tile.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0))
-            ctk.CTkLabel(tile, text=title, font=self.F_SMALL_BOLD, text_color=ACCENT).pack(
-                anchor="w", padx=12, pady=(10, 2)
-            )
-            ctk.CTkLabel(
-                tile, text=text, font=self.F_SMALL, text_color=TEXT, wraplength=260,
-                justify="left",
-            ).pack(anchor="w", padx=12, pady=(0, 12))
-            body.columnconfigure(i, weight=1)
+        comparison = QWidget()
+        comparison_layout = QGridLayout(comparison)
+        comparison_layout.setContentsMargins(0, 0, 0, 0)
+        comparison_layout.setSpacing(12)
+        comparison_layout.setColumnStretch(0, 3)
+        comparison_layout.setColumnStretch(1, 2)
+        chart_card, chart_body = card(comparison, "Model comparison", "five voters + both committee rules")
+        chart_body.addWidget(label(CHART_DESCRIPTIONS["metrics"], 10, MUTED, wrap=True))
+        self._draw_chart(chart_body, "metrics", height=260)
+        comparison_layout.addWidget(chart_card, 0, 0)
 
-        grid = ctk.CTkFrame(wrap, fg_color=BG)
-        grid.pack(fill="both", expand=True, pady=(12, 0))
-        if self.session.mode == "custom":
-            keys = [
-                ("custom_metrics", "All approaches - my files"),
-                ("custom_confusion", f"Confusion matrix - fusion @{self.session.threshold:.2f}"),
-                ("custom_roc", "ROC curves - my files"),
-                ("custom_threshold", "Threshold tuning - my files"),
-                ("custom_families", "Missed attacks by family - my files"),
-                ("custom_importance", "Random Forest importance - my files"),
-            ]
-        else:
-            keys = [
-                ("metrics_bars", "All approaches - test metrics"),
-                ("confusion:Score Fusion (avg)", f"Confusion matrix - fusion @{thr:.2f}"),
-                ("roc_curves", "ROC curves - all models + fusion"),
-                ("threshold_curve", "Threshold tuning on validation"),
-                ("error_by_family", "Missed attacks by family"),
-                ("rf_importance", "Random Forest feature importance"),
-            ]
-        for i, (key, title) in enumerate(keys):
-            box, body = self.card(grid, title)
-            box.grid(
-                row=i // 3, column=i % 3, sticky="nsew", padx=6, pady=6
-            )
-            grid.columnconfigure(i % 3, weight=1)
-            grid.rowconfigure(i // 3, weight=1)
-            self._draw_chart(body, key, custom=self.session.mode == "custom")
+        workflow_card, workflow_body = card(comparison, "How the decision is made", "the supervisor's required fusion")
+        workflow_body.addWidget(label("1  Five independent voters", 11, ACCENT, True))
+        model_row = QWidget()
+        model_layout = QGridLayout(model_row)
+        model_layout.setContentsMargins(0, 0, 0, 0)
+        model_layout.setSpacing(5)
+        for index, name in enumerate(self.session.models):
+            short = name.replace("Logistic Regression", "LogReg").replace("k-NN (k=5)", "k-NN")
+            model_layout.addWidget(badge(short, TEXT), index // 3, index % 3)
+        workflow_body.addWidget(model_row)
+        workflow_body.addWidget(label("2  Combine the evidence", 11, ACCENT, True))
+        workflow_body.addWidget(label("MAJORITY  ≥3 / 5 votes  →  hard decision", 11, TEXT, True, wrap=True))
+        workflow_body.addWidget(label(f"FUSION  mean of 5 scores  ≥  {threshold:.2f}  →  confidence decision", 11, TEXT, True, wrap=True))
+        workflow_body.addWidget(label("3  Explain the result", 11, ACCENT, True))
+        workflow_body.addWidget(label("RF importance, permutation importance and logistic coefficients show which flow features drive the verdict.", 10, MUTED, wrap=True))
+        comparison_layout.addWidget(workflow_card, 0, 1)
+        layout.addWidget(comparison)
 
-        bottom = ctk.CTkFrame(wrap, fg_color=BG)
-        bottom.pack(fill="x", pady=(12, 0))
-        bottom.columnconfigure(0, weight=3)
-        bottom.columnconfigure(1, weight=2)
-        box, body = self.card(bottom, "What the numbers say", "the security reading")
-        box.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-        ctk.CTkLabel(
-            body,
-            text=self._insights_text(op, fus, maj, e, thr),
-            font=self.F_BODY,
-            text_color=TEXT,
-            wraplength=760,
-            justify="left",
-        ).pack(anchor="w", pady=10)
+        bottom = QWidget()
+        bottom_layout = QGridLayout(bottom)
+        bottom_layout.setContentsMargins(0, 0, 0, 0)
+        bottom_layout.setSpacing(12)
+        bottom_layout.setColumnStretch(0, 3)
+        bottom_layout.setColumnStretch(1, 2)
+        insight_card, insight_body = card(bottom, "What the numbers say", "security reading")
+        insight_body.addWidget(label(self._insights_text(operating, fusion, majority), 11, TEXT, wrap=True))
+        bottom_layout.addWidget(insight_card, 0, 0)
+        explain_card, explain_body = card(bottom, "Explainability + run context", "active session")
+        explain_body.addWidget(label("\n".join(self._explainability_lines()), 10, TEXT, wrap=True))
+        bottom_layout.addWidget(explain_card, 0, 1)
+        layout.addWidget(bottom)
 
-        box, body = self.card(bottom, "Explainability + metadata", "global views and the run environment")
-        box.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
-        lines = self._explainability_lines()
-        ctk.CTkLabel(
-            body, text="\n".join(lines), font=self.F_SMALL, text_color=TEXT,
-            wraplength=520, justify="left",
-        ).pack(anchor="w", pady=10)
-
-    def _insights_text(self, op, fus, maj, e, thr):
-        fp = op.get("FP", fus.get("FP", 0))
-        tn = op.get("TN", fus.get("TN", 0))
-        fn = op.get("FN", fus.get("FN", 0))
-        tp = op.get("TP", fus.get("TP", 0))
+    def _insights_text(self, operating, fusion, majority):
+        """Write a concise, data-backed security interpretation."""
+        fp = operating.get("FP", fusion.get("FP", 0))
+        tn = operating.get("TN", fusion.get("TN", 0))
+        fn = operating.get("FN", fusion.get("FN", 0))
+        tp = operating.get("TP", fusion.get("TP", 0))
         fpr = fp / (tn + fp) if (tn + fp) else 0
-        worst = e.get("worst_family", "unknown")
-        worst_row = next((r for r in e.get("by_family", []) if r["family"] == worst), None)
+        worst = self.session.error.get("worst_family", "")
         worst_text = ""
-        if worst_row:
-            worst_text = (
-                f" The weakest family is {worst} "
-                f"({worst_row['missed']:,} of {worst_row['attacks']:,} missed)."
-            )
-        ops = self.session.tuning.get("test_operating_points", {})
-        safe_key = next((k for k in ops if k.startswith("safety_first_")), None)
-        safe_text = ""
-        if safe_key:
-            s = ops[safe_key]
-            safe_text = (
-                f" Safety-first at {safe_key.split('_')[-1]} gives recall "
-                f"{s['recall'] * 100:.1f}% at precision {s['precision'] * 100:.1f}%."
-            )
+        if worst:
+            row = next((item for item in self.session.error.get("by_family", []) if item.get("family") == worst), None)
+            if row:
+                worst_text = f" {worst} is the largest family error source ({row.get('missed', 0):,} missed of {row.get('attacks', 0):,})."
         return (
-            f"Fusion at {thr:.2f} catches {tp:,} of {tp + fn:,} attacks "
-            f"(recall {op.get('recall', 0) * 100:.1f}%) and raises {fp:,} false "
-            f"alarms on normal traffic ({fpr * 100:.1f}% FPR).{worst_text}"
-            f" Majority voting catches {maj.get('recall', 0) * 100:.1f}% of attacks "
-            f"but has no continuous score for ROC/PR. {safe_text}"
+            f"Fusion catches {tp:,} of {tp + fn:,} attacks ({self._pct(operating.get('recall'))}) "
+            f"and raises {fp:,} false alarms ({fpr * 100:.1f}% FPR). "
+            f"Majority voting reaches {self._pct(majority.get('recall'))} recall but has no continuous ROC score."
+            f"{worst_text} Use Error Analysis to review the actual failed flows."
         )
 
     def _explainability_lines(self):
+        """Summarize active-model explanations and run metadata."""
         lines = []
-        tables = CUSTOM_TABLES if self.session.mode == "custom" else TABLES_DIR
-        try:
-            rf = pd.read_csv(tables / "rf_feature_importance.csv", index_col=0).iloc[:, 0]
-            lines.append("Top RF features: " + ", ".join(str(i) for i in rf.head(5).index))
-        except Exception:  # noqa: BLE001
-            lines.append("Top RF features: run the pipeline to export importance tables.")
-        try:
-            lr = pd.read_csv(tables / "lr_coefficients.csv")
-            top = lr.reindex(lr["coef"].abs().sort_values(ascending=False).index).head(5)
-            lines.append("Top LR drivers: " + ", ".join(top["feature"].astype(str)))
-        except Exception:  # noqa: BLE001
-            lines.append("Top LR drivers: run the pipeline to export coefficient tables.")
-        meta = {}
-        meta_path = (CUSTOM_METRICS if self.session.mode == "custom" else METRICS_DIR) / "run_metadata.json"
-        try:
-            meta = json.loads(meta_path.read_text())
-        except Exception:  # noqa: BLE001
-            meta = {}
-        lines.append(
-            f"{meta.get('train_rows', '?'):,} train / {meta.get('test_rows', '?'):,} test rows"
-            if isinstance(meta.get("train_rows"), int)
-            else "Run metadata: not available yet"
-        )
-        lines.append(f"Encoded features: {meta.get('encoded_feature_count', '?')}")
+        for kind, title in (("rf", "Top RF features"), ("lr", "Top LR drivers")):
+            try:
+                series = gui_charts._feature_series(self.session, kind)
+                if kind == "lr" and isinstance(series, pd.DataFrame):
+                    top = series.reindex(series["coef"].abs().sort_values(ascending=False).index).head(5)
+                    names = top["feature"].astype(str).tolist()
+                elif series is not None:
+                    names = [str(index) for index in series.head(5).index]
+                else:
+                    names = []
+                lines.append(f"{title}: " + (", ".join(names) if names else "compute from the active model"))
+            except Exception:  # noqa: BLE001
+                lines.append(f"{title}: unavailable for this run")
+        metadata = self.session.metadata or {}
+        if metadata.get("train_rows") is not None:
+            lines.append(f"Rows: {metadata['train_rows']:,} train / {metadata.get('test_rows', len(self.session.test)):,} test")
+        else:
+            lines.append(f"Rows: official train metadata unavailable / {len(self.session.test):,} test")
+        lines.append(f"Encoded features: {len(self.session.feat_names or [])} · threshold: {self.session.threshold:.2f}")
         ci = self.session.tuning.get("bootstrap_ci_95", {})
         if ci.get("f1"):
-            lines.append(
-                f"Fusion F1 95% CI: {ci['f1'][0] * 100:.1f}-{ci['f1'][1] * 100:.1f}%"
-            )
-        lines.append(f"Threshold: {self.session.threshold:.2f}")
+            lines.append(f"Fusion F1 95% CI: {self._pct(ci['f1'][0])}–{self._pct(ci['f1'][1])}")
         return lines
 
-    # -------------------------------------------------------- analyze flow --
+    # ------------------------------------------------------ analyze flow --
     def page_analyze(self):
-        wrap = ctk.CTkFrame(self.content, fg_color=BG)
-        wrap.pack(fill="both", expand=True)
+        """Build the larger, readable single-flow analysis workspace."""
+        wrap, layout = self._page_wrap()
         if not self.session._loaded:
-            self._empty_state(
-                wrap,
+            self._page_empty(
+                layout,
                 "No detector loaded",
-                "Run the pipeline or load your own CSVs before analyzing flows.",
-                "Open My Data",
+                "Run the official pipeline or train on your CSVs before analyzing flows.",
+                "Open My CSVs",
                 lambda: self.show_page("mydata"),
             )
             return
-        wrap.columnconfigure(0, weight=1)
-        wrap.columnconfigure(1, weight=2)
-        wrap.rowconfigure(0, weight=1)
 
-        left = ctk.CTkFrame(wrap, fg_color=BG)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
-        right = ctk.CTkFrame(wrap, fg_color=BG)
-        right.grid(row=0, column=1, sticky="nsew")
-
-        box, body = self.card(left, "Detector", "current data source")
-        self.det_status = ctk.CTkLabel(
-            body,
-            text=(
-                f"{len(self.session.models)} models · threshold "
-                f"{self.session.threshold:.2f} · {len(self.session.test):,} test flows"
-            ),
-            font=self.F_SMALL,
-            text_color=GREEN,
-            wraplength=440,
-            justify="left",
+        controls, body = card(wrap, "Choose a test flow", "one-based row numbers · ground truth shown immediately")
+        body.addWidget(label(f"{self.session.name} · {len(self.session.test):,} test flows · threshold {self.session.threshold:.2f}", 10, GREEN))
+        body.addWidget(
+            label(
+                "Random row samples every test row equally; it does not filter by the CSV label. "
+                "A normal row can therefore be predicted attack (a false alarm), while an attack row "
+                "can be predicted normal (a missed attack).",
+                10,
+                MUTED,
+                wrap=True,
+            )
         )
-        self.det_status.pack(anchor="w", pady=6)
-        ctk.CTkButton(
-            body, text="Reload data", height=32, command=self._reload_data
-        ).pack(anchor="w", pady=(6, 0))
+        row = QWidget()
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(0, 0, 0, 0)
+        row_layout.addWidget(button("Random row", self._pick, secondary=True))
+        row_layout.addWidget(label(f"Row (1–{len(self.session.test):,})", 11, TEXT, True))
+        self.flow_spin = QSpinBox()
+        self.flow_spin.setRange(1, len(self.session.test))
+        self.flow_spin.setValue(1)
+        self.flow_spin.setMinimumWidth(110)
+        self.flow_spin.setToolTip(f"Enter a one-based test row from 1 to {len(self.session.test)}")
+        row_layout.addWidget(self.flow_spin)
+        row_layout.addWidget(button("Show flow", self._pick_index, primary=True))
+        row_layout.addStretch(1)
+        body.addWidget(row)
+        layout.addWidget(controls)
 
-        box, body = self.card(left, "Pick a test flow", "real rows from the active test set")
-        btns = ctk.CTkFrame(body, fg_color=SURFACE)
-        btns.pack(fill="x", pady=4)
-        for text, kind in [
-            ("Random attack", "attack"),
-            ("Random normal", "normal"),
-            ("Surprise me", "any"),
-        ]:
-            ctk.CTkButton(
-                btns, text=text, height=34, width=130,
-                command=lambda k=kind: self._pick(k),
-            ).pack(side="left", padx=4)
-        row = ctk.CTkFrame(body, fg_color=SURFACE)
-        row.pack(fill="x", pady=(8, 0))
-        ctk.CTkLabel(row, text="row #", font=self.F_BODY_BOLD, text_color=TEXT).pack(side="left")
-        self.row_var = tk.StringVar()
-        ctk.CTkEntry(
-            row, textvariable=self.row_var, width=10, font=self.F_BODY,
-            fg_color=SURFACE2, border_color=BORDER, text_color=TEXT,
-        ).pack(side="left", padx=8)
-        ctk.CTkButton(row, text="Go", width=70, command=self._pick_index).pack(side="left")
+        splitter = QSplitter(Qt.Horizontal)
+        left = QWidget()
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        right = QWidget()
+        right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(12)
 
-        box, body = self.card(left, "Flow features", "raw CSV fields")
-        self.flow_grid = ctk.CTkScrollableFrame(
-            body, fg_color=SURFACE2, corner_radius=10, height=380
-        )
-        self.flow_grid.pack(fill="both", expand=True)
-        ctk.CTkLabel(
-            self.flow_grid,
-            text="Pick a flow to inspect its features.",
-            font=self.F_BODY,
-            text_color=MUTED,
-        ).pack(anchor="w", pady=12)
+        feature_card, feature_body = card(left, "Raw flow features", "all columns from the active test CSV")
+        self.flow_table = DataTable(["Field", "Value"])
+        self.flow_table.setMinimumHeight(460)
+        feature_body.addWidget(self.flow_table)
+        left_layout.addWidget(feature_card)
+        splitter.addWidget(left)
 
-        box, body = self.card(right, "Committee verdict", "5 models · 3/5 majority · mean score vs tuned threshold")
-        self.verdict = ctk.CTkLabel(
-            body, text="-", font=_font(30, "bold"), text_color=MUTED
-        )
-        self.verdict.pack(pady=(8, 2))
-        self.vote_line = ctk.CTkLabel(
-            body, text="", font=self.F_BODY, text_color=TEXT
-        )
-        self.vote_line.pack()
-        self.model_frame = ctk.CTkFrame(body, fg_color=SURFACE)
-        self.model_frame.pack(fill="x", pady=10)
+        verdict_card, verdict_body = card(right, "Committee verdict", "two decisions, shown separately")
+        self.majority_badge = badge("—", MUTED)
+        self.fusion_badge = badge("—", MUTED)
+        verdict_row = QWidget()
+        verdict_layout = QHBoxLayout(verdict_row)
+        verdict_layout.setContentsMargins(0, 0, 0, 0)
+        verdict_layout.addWidget(self.majority_badge)
+        verdict_layout.addWidget(self.fusion_badge)
+        verdict_layout.addStretch(1)
+        verdict_body.addWidget(verdict_row)
+        self.vote_line = label("Select a flow to see all five model scores.", 11, TEXT, wrap=True)
+        verdict_body.addWidget(self.vote_line)
         self.model_rows = []
-        for name in self.session.models.keys():
-            row = ctk.CTkFrame(self.model_frame, fg_color=SURFACE2, corner_radius=10)
-            row.pack(fill="x", pady=3)
-            ctk.CTkLabel(
-                row, text=name, font=self.F_SMALL_BOLD, text_color=TEXT, width=165, anchor="w"
-            ).pack(side="left", padx=10)
-            prog = ctk.CTkProgressBar(
-                row, width=260, height=12, corner_radius=6,
-                progress_color=ACCENT, fg_color=BORDER,
-            )
-            prog.pack(side="left", padx=10, pady=12)
-            vote = ctk.CTkLabel(
-                row, text="", font=self.F_SMALL_BOLD, text_color=MUTED, width=105, anchor="w"
-            )
-            vote.pack(side="left", padx=10)
-            self.model_rows.append({"name": name, "prog": prog, "vote": vote})
+        for name in self.session.models:
+            model_row = QFrame()
+            model_row.setObjectName("Inset")
+            model_layout = QHBoxLayout(model_row)
+            model_layout.setContentsMargins(9, 5, 9, 5)
+            model_layout.addWidget(label(name, 11, TEXT, True))
+            bar = progress()
+            bar.setMinimumWidth(150)
+            model_layout.addWidget(bar, 1)
+            score_label = label("—", 11, TEXT, True)
+            score_label.setMinimumWidth(58)
+            model_layout.addWidget(score_label)
+            vote_label = badge("—", MUTED)
+            model_layout.addWidget(vote_label)
+            verdict_body.addWidget(model_row)
+            self.model_rows.append({"name": name, "bar": bar, "score": score_label, "vote": vote_label})
+        self.gauge = ScoreGauge()
+        verdict_body.addWidget(self.gauge)
+        right_layout.addWidget(verdict_card)
+        splitter.addWidget(right)
+        splitter.setSizes([430, 850])
+        layout.addWidget(splitter, 1)
 
-        self.gauge = tk.Canvas(body, bg=SURFACE, height=46, highlightthickness=0)
-        self.gauge.pack(fill="x", pady=(8, 0))
-        self.gauge_text = ctk.CTkLabel(
-            body, text="", font=self.F_BODY, text_color=MUTED
-        )
-        self.gauge_text.pack()
+        lower = QWidget()
+        lower_layout = QGridLayout(lower)
+        lower_layout.setContentsMargins(0, 0, 0, 0)
+        lower_layout.setSpacing(12)
+        lower_layout.setColumnStretch(0, 1)
+        lower_layout.setColumnStretch(1, 2)
+        truth_card, truth_body = card(lower, "Ground truth + exact outcome", "shown immediately · no reveal step")
+        self.truth_label = label("Select a flow to see its true label and both committee outcomes.", 11, MUTED, wrap=True)
+        truth_body.addWidget(self.truth_label)
+        lower_layout.addWidget(truth_card, 0, 0)
 
-        box, body = self.card(right, "Ground truth check", "decide first, then check - like a SOC queue")
-        self.truth_btn = ctk.CTkButton(
-            body, text="Reveal ground truth", height=36, state="disabled",
-            command=self._reveal_truth,
-        )
-        self.truth_btn.pack(anchor="w", pady=4)
-        self.truth_label = ctk.CTkLabel(
-            body, text="No flow selected yet.", font=self.F_BODY, text_color=MUTED,
-            wraplength=620, justify="left",
-        )
-        self.truth_label.pack(anchor="w")
+        explain_card, explain_body = card(lower, "Why this flow?", "local permutation contributions across all five models")
+        self.explain_button = button("Explain this flow", self._explain_current, primary=True)
+        self.explain_button.setEnabled(False)
+        explain_body.addWidget(self.explain_button)
+        self.explain_status = label("Pick a flow, then ask why. Explanation runs only when you request it.", 10, MUTED, wrap=True)
+        explain_body.addWidget(self.explain_status)
+        self.explain_container = QWidget()
+        self.explain_container_layout = QVBoxLayout(self.explain_container)
+        self.explain_container_layout.setContentsMargins(0, 0, 0, 0)
+        explain_body.addWidget(self.explain_container)
+        lower_layout.addWidget(explain_card, 0, 1)
+        layout.addWidget(lower)
+        initial_position = self._last_flow[0] if self._last_flow else 0
+        self.flow_spin.setValue(initial_position + 1)
+        self._show_flow(initial_position)
 
-        box, body = self.card(right, "Why this flow", "permutation contribution to the fused score")
-        self.explain_btn = ctk.CTkButton(
-            body, text="Explain this flow", height=36, command=self._explain_current
-        )
-        self.explain_btn.pack(anchor="w", pady=4)
-        self.explain_status = ctk.CTkLabel(
-            body, text="Pick a flow, then ask why.", font=self.F_SMALL, text_color=MUTED,
-            wraplength=620, justify="left",
-        )
-        self.explain_status.pack(anchor="w")
-        self.explain_frame = ctk.CTkFrame(body, fg_color=SURFACE)
-        self.explain_frame.pack(fill="both", expand=True, pady=(8, 0))
-
-    def _pick(self, kind):
-        if not self.session._loaded:
-            return
-        pos = self.session.pick_index(kind, self.rng)
-        self._show_flow(pos)
+    def _pick(self):
+        """Select one uniformly random test row, without using its label."""
+        position = int(self.rng.randint(len(self.session.test)))
+        self.flow_spin.setValue(position + 1)
+        self._show_flow(position)
 
     def _pick_index(self):
-        if not self.session._loaded:
-            return
+        """Show the one-based row chosen in the spin box."""
+        self._show_flow(self.flow_spin.value() - 1)
+
+    def _show_flow(self, position):
+        """Render one flow, both decisions and its immediate ground-truth outcome."""
         try:
-            pos = int(self.row_var.get().strip())
-        except ValueError:
-            self.det_status.configure(text="enter a row number", text_color=RED)
+            result = self.session.classify(position)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Could not score flow", str(exc))
             return
-        if not 0 <= pos < len(self.session.test):
-            self.det_status.configure(
-                text=f"row must be 0-{len(self.session.test) - 1}", text_color=RED
-            )
-            return
-        self._show_flow(pos)
+        self._last_flow = (position, result)
+        self._flow_explain_token += 1
+        row = self.session.test.iloc[position]
+        rows = []
+        for column in row.index:
+            value = row[column]
+            rows.append([TableCell(str(column), str(column)), TableCell(str(value), str(value))])
+        self.flow_table.set_rows(rows)
 
-    def _show_flow(self, pos):
-        r = self.session.classify(pos)
-        self._last = (pos, r)
-        self._explain_token += 1
-        token = self._explain_token
-        for child in self.flow_grid.winfo_children():
-            child.destroy()
-        row = self.session.test.iloc[pos]
-        for i, col in enumerate(FLOW_FIELDS):
-            if col not in row.index:
-                continue
-            ctk.CTkLabel(
-                self.flow_grid, text=col, font=self.F_MONO, text_color=MUTED
-            ).grid(row=i, column=0, sticky="w", padx=10, pady=4)
-            ctk.CTkLabel(
-                self.flow_grid, text=str(row[col]), font=self.F_MONO_BOLD, text_color=TEXT
-            ).grid(row=i, column=1, sticky="w", padx=10, pady=4)
-
-        is_attack = r["decision"] == "ATTACK"
-        self.verdict.configure(
-            text=r["decision"], text_color=RED if is_attack else GREEN
-        )
-        self.vote_line.configure(
-            text=(
-                f"majority {r['n_votes']}/5 models voted attack   |   "
-                f"fused score {r['fused']:.3f}   |   fusion says {r['fusion_decision']}"
-            )
+        majority = str(result["decision"]).upper()
+        fusion = str(result["fusion_decision"]).upper()
+        self._set_badge(self.majority_badge, f"MAJORITY: {majority}  ({result['n_votes']}/5)", RED if majority == "ATTACK" else GREEN)
+        self._set_badge(self.fusion_badge, f"FUSION: {fusion}", RED if fusion == "ATTACK" else GREEN)
+        self.vote_line.setText(
+            f"Majority: {result['n_votes']}/5 attack votes  ·  fused score {result['fused']:.3f}  ·  "
+            f"fusion threshold {self.session.threshold:.2f}"
         )
         for item, (name, score, vote) in zip(
-            self.model_rows, zip(r["scores"].keys(), r["scores"].values(), r["votes"])
+            self.model_rows,
+            zip(result["scores"].keys(), result["scores"].values(), result["votes"]),
         ):
-            item["prog"].set(float(score))
-            item["prog"].configure(
-                progress_color=RED if vote else GREEN
-            )
-            item["vote"].configure(
-                text="ATTACK" if vote else "normal",
-                text_color=RED if vote else GREEN,
-            )
-        self._gauge_score = r["fused"]
-        self._gauge_thr = self.session.threshold
-        self._draw_gauge()
-        self.truth_btn.configure(state="normal")
-        self.truth_label.configure(
-            text="Decide first, then check - like a real SOC queue.",
-            text_color=MUTED,
-        )
-        self._explain_current(pos, token)
-
-    def _draw_gauge(self):
-        g = self.gauge
-        g.delete("all")
-        w = max(g.winfo_width(), 400)
-        score, thr = self._gauge_score, self._gauge_thr
-        g.create_rectangle(0, 10, w, 34, fill="#0a0f18", outline=BORDER)
-        g.create_rectangle(
-            0, 10, int(w * min(max(score, 0.0), 1.0)), 34,
-            fill=RED if score >= thr else GREEN, outline="",
-        )
-        tx = int(w * min(max(thr, 0.0), 1.0))
-        g.create_line(tx, 2, tx, 42, fill=ACCENT, width=2)
-        g.create_text(
-            tx + 6, 12, text=f"threshold {thr:.2f}", fill=ACCENT,
-            font=(FONT, 10), anchor="w",
-        )
-        self.gauge_text.configure(
-            text=(
-                f"fused score {score:.3f} - "
-                f"{'above' if score >= thr else 'below'} threshold {thr:.2f}"
-            ),
-            text_color=TEXT if score >= thr else MUTED,
-        )
+            item["bar"].setValue(int(max(0, min(1, float(score))) * 1000))
+            item["score"].setText(f"{score:.3f}")
+            self._set_badge(item["vote"], "ATTACK" if vote else "NORMAL", RED if vote else GREEN)
+        self.gauge.set_values(result["fused"], self.session.threshold)
+        self.explain_button.setEnabled(True)
+        _clear_layout(self.explain_container_layout)
+        self.explain_status.setText("Explanation is on demand. Select ‘Explain this flow’ when you are ready.")
+        self.explain_status.setStyleSheet(f"color: {MUTED};")
+        self._reveal_truth()
 
     def _reveal_truth(self):
-        if not self._last:
+        """Show truth and exact outcomes immediately (the button was removed)."""
+        if not self._last_flow:
             return
-        pos, r = self._last
-        truth = "attack" if r["truth"] == 1 else "normal"
-        correct = r["decision"].lower() == truth
-        self.truth_label.configure(
-            text=(
-                f"ground truth: {truth} ({r['family']})   ->   "
-                f"committee was {'correct' if correct else 'WRONG - failure case'}"
-            ),
-            text_color=GREEN if correct else RED,
+        position, result = self._last_flow
+        truth, majority, fusion, color = self._truth_details(result)
+        family = result.get("family") or "Unknown"
+        error_count, total, rate = self._fusion_error_rate()
+        dataset_text = (
+            f"Test-set fusion error rate: {self._pct(rate, digits=2)} "
+            f"({error_count:,} of {total:,} rows)."
+            if rate is not None
+            else "Test-set error rate is unavailable."
         )
+        self.truth_label.setText(
+            f"Row {position + 1} · Ground truth: {truth.upper()} · family: {family}\n"
+            f"Majority: {majority}\nFusion: {fusion}\n{dataset_text}"
+        )
+        self.truth_label.setStyleSheet(f"color: {color};")
 
-    def _explain_current(self, pos=None, token=None):
-        if pos is None:
-            if not self._last:
-                return
-            pos = self._last[0]
-        if token is None:
-            token = self._explain_token
-        self.explain_btn.configure(state="disabled")
-        self.explain_status.configure(text="Computing permutation contributions ...", text_color=AMBER)
+    def _explain_current(self):
+        """Compute a local explanation only after an explicit button click."""
+        if not self._last_flow:
+            return
+        position = self._last_flow[0]
+        session = self.session
+        self._flow_explain_token += 1
+        token = self._flow_explain_token
+        self.explain_button.setEnabled(False)
+        self.explain_status.setText("Computing permutation contributions…")
+        self.explain_status.setStyleSheet(f"color: {AMBER};")
 
         def work():
             try:
-                feats = self.session.explain_flow(pos, n_repeats=3, background=32)
-                self._post(self._show_explain, feats, token)
+                features = session.explain_flow(position, n_repeats=3, background=32)
+                self._post(self._show_explain, features, token)
             except Exception as exc:  # noqa: BLE001
                 self._post(self._show_explain_error, str(exc), token)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _show_explain(self, feats, token):
-        if token != self._explain_token or self.current != "analyze":
+    def _show_explain(self, features, token):
+        """Display the strongest local feature contributions."""
+        if token != self._flow_explain_token:
             return
-        if not self.explain_btn.winfo_exists():
+        self.explain_button.setEnabled(True)
+        _clear_layout(self.explain_container_layout)
+        if not features:
+            self.explain_status.setText("No feature contributions are available for this flow.")
             return
-        self.explain_btn.configure(state="normal")
-        for child in self.explain_frame.winfo_children():
-            child.destroy()
-        if not feats:
-            self.explain_status.configure(
-                text="No feature contributions available.", text_color=MUTED
-            )
-            return
-        top = max(f["drop"] for f in feats) or 1.0
-        ctk.CTkLabel(
-            self.explain_frame,
-            text=f"baseline fused score {feats[0]['baseline']:.3f}",
-            font=self.F_SMALL, text_color=MUTED,
-        ).pack(anchor="w", pady=(0, 4))
-        for f in feats[:8]:
-            row = ctk.CTkFrame(self.explain_frame, fg_color=SURFACE2, corner_radius=8)
-            row.pack(fill="x", pady=2)
-            ctk.CTkLabel(
-                row, text=f["feature"], font=self.F_SMALL, text_color=TEXT, width=220,
-                anchor="w",
-            ).pack(side="left", padx=8)
-            prog = ctk.CTkProgressBar(
-                row, width=240, height=10, corner_radius=5,
-                progress_color=ACCENT2, fg_color=BORDER,
-            )
-            prog.pack(side="left", padx=8, pady=12)
-            prog.set(min(f["drop"] / top, 1.0))
-            ctk.CTkLabel(
-                row, text=f"-{f['drop']:.3f}", font=self.F_SMALL_BOLD,
-                text_color=AMBER, width=80, anchor="w",
-            ).pack(side="left", padx=8)
-        self.explain_status.configure(
-            text="Top contributions to the fused score (drop when the feature is shuffled).",
-            text_color=GREEN,
-        )
+        scale = max((abs(item["drop"]) for item in features), default=1.0) or 1.0
+        self.explain_container_layout.addWidget(label(f"Baseline fused score: {features[0]['baseline']:.3f}", 10, MUTED))
+        for item in features[:7]:
+            row = QWidget()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.addWidget(label(item["feature"], 10, TEXT, True))
+            bar = progress()
+            bar.setValue(int(min(abs(item["drop"]) / scale, 1.0) * 1000))
+            row_layout.addWidget(bar, 1)
+            color = ACCENT if item["drop"] >= 0 else AMBER
+            row_layout.addWidget(label(f"{item['drop']:+.3f}", 10, color, True))
+            self.explain_container_layout.addWidget(row)
+        self.explain_status.setText("Positive drop = shuffling the feature lowers the fused attack score. This is approximate, not causal.")
+        self.explain_status.setStyleSheet(f"color: {GREEN};")
 
-    def _show_explain_error(self, msg, token):
-        if token != self._explain_token or self.current != "analyze":
+    def _show_explain_error(self, message, token):
+        """Show a local explanation failure."""
+        if token != self._flow_explain_token:
             return
-        if not self.explain_btn.winfo_exists():
-            return
-        self.explain_btn.configure(state="normal")
-        self.explain_status.configure(text=f"explanation failed: {msg}", text_color=RED)
+        self.explain_button.setEnabled(True)
+        self.explain_status.setText(f"Explanation failed: {message}")
+        self.explain_status.setStyleSheet(f"color: {RED};")
 
     # ------------------------------------------------------------- my data --
     def page_mydata(self):
-        wrap = ctk.CTkFrame(self.content, fg_color=BG)
-        wrap.pack(fill="both", expand=True)
-        box, body = self.card(
-            wrap,
-            "Run the five-model detector on your own CSVs",
-            "train/test files with a 'label' column (0/1); attack_cat is optional",
-        )
-        self.train_path = None
-        self.test_path = None
+        """Build the file-driven training workspace with visible run output."""
+        wrap, layout = self._page_wrap()
+        frame, body = card(wrap, "Train the five-model detector on your files", "same models, voting, fusion and explainability as the official pipeline")
+        body.addWidget(label("Both CSVs need a binary 'label' column (0 = normal, 1 = attack), the same feature columns, and both classes. 'attack_cat' is optional and is used only for family error analysis.", 11, TEXT, wrap=True))
+        self.train_edit = self._file_row(body, "Training CSV", self.train_path, True)
+        self.test_edit = self._file_row(body, "Test CSV", self.test_path, False)
+        official_row = QWidget()
+        official_layout = QHBoxLayout(official_row)
+        official_layout.setContentsMargins(0, 0, 0, 0)
+        official_layout.addWidget(button("Use official training file", lambda: self._use_official_file(True), secondary=True))
+        official_layout.addWidget(button("Use official test file", lambda: self._use_official_file(False), secondary=True))
+        official_layout.addWidget(button("Back to official results", self._load_official, secondary=True))
+        official_layout.addStretch(1)
+        body.addWidget(official_row)
+        body.addWidget(label("Preprocessing is fitted on training data only. The k-NN practicality cap and validation-only threshold tuning are applied automatically.", 10, MUTED, wrap=True))
+        self.custom_run_button = button("Train five models on my CSVs", self._start_custom, primary=True)
+        body.addWidget(self.custom_run_button)
+        self.custom_progress = progress()
+        self.custom_progress.setTextVisible(True)
+        body.addWidget(self.custom_progress)
+        self.custom_status = label(self._custom_state["status"], 11, self._custom_state["color"], wrap=True)
+        body.addWidget(self.custom_status)
+        body.addWidget(label("Run output — model metrics, tuning and stage messages", 10, TEXT, True))
+        self.custom_log_toggle = QToolButton()
+        self.custom_log_toggle.setText("Hide run output")
+        self.custom_log_toggle.setCheckable(True)
+        self.custom_log_toggle.setChecked(self._custom_state["log_visible"])
+        self.custom_log_toggle.toggled.connect(self._set_custom_log_visible)
+        body.addWidget(self.custom_log_toggle)
+        self.custom_log = QPlainTextEdit()
+        self.custom_log.setReadOnly(True)
+        self.custom_log.setMaximumHeight(220)
+        self.custom_log.setPlainText("\n".join(self._custom_log_lines))
+        self.custom_log.setVisible(self._custom_state["log_visible"])
+        body.addWidget(self.custom_log)
+        self.custom_summary = QWidget()
+        self.custom_summary_layout = QVBoxLayout(self.custom_summary)
+        self.custom_summary_layout.setContentsMargins(0, 0, 0, 0)
+        body.addWidget(self.custom_summary)
+        layout.addWidget(frame)
+        self._render_custom_state()
 
-        def file_row(label, attr, is_train):
-            row = ctk.CTkFrame(body, fg_color=SURFACE2, corner_radius=10)
-            row.pack(fill="x", pady=4)
-            ctk.CTkLabel(
-                row, text=label, font=self.F_BODY_BOLD, text_color=TEXT, width=140, anchor="w"
-            ).pack(side="left", padx=12)
-            lbl = ctk.CTkLabel(
-                row, text="No file chosen", font=self.F_SMALL, text_color=MUTED,
-                anchor="w",
-            )
-            lbl.pack(side="left", padx=10, expand=True, fill="x")
+    def _file_row(self, parent_layout, title, path, is_train):
+        """Create one file picker row and return its path editor."""
+        row = QFrame()
+        row.setObjectName("Inset")
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(10, 7, 10, 7)
+        row_layout.addWidget(label(title, 11, TEXT, True))
+        editor = QLineEdit(path or "No file chosen")
+        editor.setReadOnly(True)
+        row_layout.addWidget(editor, 1)
 
-            def choose():
-                try:
-                    path = filedialog.askopenfilename(
-                        title="Choose " + label,
-                        filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
-                    )
-                    if not path:
-                        return
-                    if is_train:
-                        self.train_path = path
-                        lbl.configure(text=Path(path).name, text_color=TEXT)
-                    else:
-                        self.test_path = path
-                        lbl.configure(text=Path(path).name, text_color=TEXT)
-                except Exception as exc:  # noqa: BLE001
-                    messagebox.showerror("File dialog error", str(exc))
+        def choose():
+            selected = QFileDialog.getOpenFileName(self, f"Choose {title}", "", "CSV files (*.csv);;All files (*)")[0]
+            if not selected:
+                return
+            if is_train:
+                self.train_path = selected
+            else:
+                self.test_path = selected
+            editor.setText(selected)
 
-            ctk.CTkButton(row, text="Choose CSV", width=130, height=32, command=choose).pack(
-                side="right", padx=12
-            )
-            return lbl
+        row_layout.addWidget(button("Browse…", choose, secondary=True))
+        parent_layout.addWidget(row)
+        return editor
 
-        self.train_label = file_row("Training CSV", "train", True)
-        self.test_label = file_row("Test CSV", "test", False)
-        ctk.CTkLabel(
-            body,
-            text="Both files must contain both classes and the same feature columns. "
-            "The 50k-row k-NN practicality cap and the leakage-safe preprocessing "
-            "are applied automatically.",
-            font=self.F_SMALL,
-            text_color=MUTED,
-            wraplength=900,
-            justify="left",
-        ).pack(anchor="w", pady=(8, 4))
+    def _use_official_file(self, is_train):
+        """Fill a picker with the repository's official CSV."""
+        path = str(TRAIN_CSV if is_train else TEST_CSV)
+        if is_train:
+            self.train_path = path
+            self.train_edit.setText(path)
+        else:
+            self.test_path = path
+            self.test_edit.setText(path)
 
-        self.train_btn = ctk.CTkButton(
-            body, text="Train 5 models on my files", font=self.F_BODY_BOLD, height=42,
-            command=self._start_custom,
-        )
-        self.train_btn.pack(fill="x", pady=10)
-        self.progress = ctk.CTkProgressBar(body, height=12, corner_radius=6)
-        self.progress.pack(fill="x")
-        self.progress.set(0)
-        self.status_label = ctk.CTkLabel(
-            body, text="Idle", font=self.F_SMALL, text_color=MUTED
-        )
-        self.status_label.pack(anchor="w", pady=(4, 0))
-        self.log = ctk.CTkTextbox(
-            body, height=150, font=self.F_MONO, fg_color="#0a0f18", text_color="#9fb3c8",
-            border_width=0,
-        )
-        self.log.pack(fill="x", pady=8)
-        self.summary = ctk.CTkFrame(body, fg_color=SURFACE)
-        self.summary.pack(fill="x", pady=(8, 0))
+    def _append_text(self, widget, text):
+        """Append a line to a read-only plain-text widget."""
+        if text:
+            widget.appendPlainText(text.rstrip())
+            widget.verticalScrollBar().setValue(widget.verticalScrollBar().maximum())
 
-    def _log(self, text):
-        self.log.configure(state="normal")
-        self.log.insert("end", text + "\n")
-        self.log.see("end")
-        self.log.configure(state="disabled")
+    def _set_custom_log_visible(self, visible):
+        """Retain the run-output visibility preference across page visits."""
+        self._custom_state["log_visible"] = bool(visible)
+        if not hasattr(self, "custom_log"):
+            return
+        self.custom_log_toggle.setText("Hide run output" if visible else "Show run output")
+        self.custom_log.setVisible(bool(visible))
+
+    def _append_custom_log(self, text, token=None):
+        """Append worker output to retained state and the visible log."""
+        if token is not None and token != self._job_token:
+            return
+        if not text or not text.strip():
+            return
+        line = text.rstrip()
+        self._custom_log_lines.append(line)
+        if self.current == "mydata" and hasattr(self, "custom_log"):
+            self._append_text(self.custom_log, line)
+
+    def _render_custom_state(self):
+        """Render retained CSV-run status, progress, output and summary."""
+        if not hasattr(self, "custom_status"):
+            return
+        state = self._custom_state
+        self.custom_run_button.setEnabled(not state["running"] and not self._busy)
+        self.custom_progress.setValue(int(state["progress"]))
+        self.custom_progress.setTextVisible(True)
+        self.custom_progress.setFormat("%p%")
+        self.custom_status.setText(state["status"])
+        self.custom_status.setStyleSheet(f"color: {state['color']};")
+        visible = bool(state["log_visible"])
+        self.custom_log_toggle.blockSignals(True)
+        self.custom_log_toggle.setChecked(visible)
+        self.custom_log_toggle.blockSignals(False)
+        self.custom_log_toggle.setText("Hide run output" if visible else "Show run output")
+        self.custom_log.setVisible(visible)
+        self.custom_log.setPlainText("\n".join(self._custom_log_lines))
+        _clear_layout(self.custom_summary_layout)
+        if state["summary"] is None:
+            return
+        self.custom_summary_layout.addWidget(label("Last custom CSV run — headline results", 14, TEXT, True))
+        columns = 5 if len(state["summary"]) > 4 else 4
+        self.custom_summary_layout.addWidget(self._kpi_grid(state["summary"], columns=columns))
+        actions = QWidget()
+        actions_layout = QHBoxLayout(actions)
+        actions_layout.setContentsMargins(0, 0, 0, 0)
+        actions_layout.addWidget(button("Analyze a flow", lambda: self.show_page("analyze"), primary=True))
+        actions_layout.addWidget(button("Open charts", lambda: self.show_page("charts"), secondary=True))
+        actions_layout.addWidget(button("Open custom results", lambda: self._open_path(CUSTOM_ROOT), secondary=True))
+        self.custom_summary_layout.addWidget(actions)
 
     def _start_custom(self):
-        if not self.train_path or not self.test_path:
-            messagebox.showwarning("Missing files", "Choose both a training and a test CSV.")
-            return
-        self.train_btn.configure(state="disabled")
-        self.progress.set(0)
-        self.status_label.configure(text="Starting ...", text_color=ACCENT)
-        self._log(f"\n$ training on {Path(self.train_path).name} -> {Path(self.test_path).name}")
-        self._q = queue.Queue()
-        self._busy = True
-
-        def worker():
-            def prog(key, label, detail):
-                self._q.put(("prog", key, label, detail))
-
-            try:
-                self.session.run_custom(
-                    self.train_path, self.test_path, progress=prog
-                )
-                self._q.put(("done", None))
-            except Exception as exc:  # noqa: BLE001
-                import traceback
-                tb = traceback.format_exc()
-                self._q.put(("error", f"{exc}\n\n{tb}"))
-
-        threading.Thread(target=worker, daemon=True).start()
-        self._poll_custom()
-
-    def _poll_custom(self):
-        try:
-            while True:
-                msg = self._q.get_nowait()
-                if msg[0] == "prog":
-                    _, key, label, detail = msg
-                    self.status_label.configure(
-                        text=f"{label} - {detail}", text_color=ACCENT
-                    )
-                    self.progress.set(_STAGE_FRACTION.get(key, 0.1))
-                elif msg[0] == "done":
-                    self._finish_custom()
-                    return
-                elif msg[0] == "error":
-                    self._fail_custom(msg[1])
-                    return
-        except queue.Empty:
-            pass
+        """Start a custom five-model run in a worker thread."""
         if self._busy:
-            self.after(120, self._poll_custom)
-
-    def _finish_custom(self):
-        self._busy = False
-        self.train_btn.configure(state="normal")
-        self.progress.set(1)
-        self.status_label.configure(text="Custom run complete", text_color=GREEN)
-        self._log("Done - metrics, tables and importances saved under results/user_run/")
-        self._update_source_card()
-        for child in self.summary.winfo_children():
-            child.destroy()
-        m = self.session.results.get("Score Fusion (avg)", {})
-        op = (
-            self.session.tuning.get("test_operating_points", {}).get(
-                f"tuned_f1_{self.session.threshold:.2f}", m
-            )
-        )
-        items = [
-            ("Training rows", self._num(len(self.session.train))),
-            ("Test flows", self._num(len(self.session.test))),
-            ("Fusion F1", f"{op.get('f1', 0) * 100:.1f}%"),
-            ("Attack recall", f"{op.get('recall', 0) * 100:.1f}%"),
-            ("False alarms", self._num(op.get("FP", 0))),
-            ("Threshold", f"{self.session.threshold:.2f}"),
+            return
+        if not self.train_path or not self.test_path:
+            QMessageBox.warning(self, "Missing files", "Choose both a training and a test CSV.")
+            return
+        self._busy = True
+        self._job_token += 1
+        token = self._job_token
+        train_path, test_path = self.train_path, self.test_path
+        session = Session()
+        self._custom_log_lines = [
+            f"Training {Path(train_path).name} → {Path(test_path).name}",
+            "=== custom run ===",
         ]
-        kpis_box = ctk.CTkFrame(self.summary, fg_color=SURFACE)
-        kpis_box.pack(fill="x")
-        for i, (lab, val) in enumerate(items):
-            self.kpi(kpis_box, lab, val).grid(
-                row=i // 3, column=i % 3, sticky="nsew", padx=6, pady=6
-            )
-        actions = ctk.CTkFrame(self.summary, fg_color=SURFACE)
-        actions.pack(fill="x", padx=12, pady=(0, 12))
-        ctk.CTkButton(
-            actions, text="Analyze a flow", command=lambda: self.show_page("analyze")
-        ).pack(side="left", padx=6)
-        ctk.CTkButton(
-            actions, text="Open charts", command=lambda: self.show_page("charts")
-        ).pack(side="left", padx=6)
-        ctk.CTkButton(
-            actions, text="Open custom results", fg_color=SURFACE2,
-            hover_color="#22314c", command=lambda: self._open_path(CUSTOM_ROOT),
-        ).pack(side="left", padx=6)
-        self._status(
-            f"Custom data loaded: {self.session.name} · {len(self.session.test):,} test flows"
+        self._custom_state.update(
+            status="Starting custom run…",
+            color=ACCENT,
+            progress=0,
+            running=True,
+            summary=None,
         )
+        self._render_custom_state()
+        self._status("Custom run running", AMBER)
 
-    def _fail_custom(self, msg):
-        self._busy = False
-        self.train_btn.configure(state="normal")
-        self.status_label.configure(text="Run failed", text_color=RED)
-        self._log(f"ERROR: {msg}")
-        messagebox.showerror("Custom run failed", msg)
+        class QueueWriter:
+            def __init__(self, app):
+                self.app = app
 
-    def _open_path(self, path):
-        try:
-            if os.name == "nt":
-                os.startfile(str(path))  # type: ignore[attr-defined]
-            else:
-                subprocess.Popen(["xdg-open", str(path)])
-        except Exception as exc:  # noqa: BLE001
-            messagebox.showerror("Could not open path", str(exc))
+            def write(self, text):
+                if text and text.strip():
+                    self.app._post(self.app._append_custom_log, text, token)
 
-    # ------------------------------------------------------------- charts --
-    def page_charts(self):
-        wrap = ctk.CTkFrame(self.content, fg_color=BG)
-        wrap.pack(fill="both", expand=True)
-        if not self.session._loaded:
-            self._empty_state(
-                wrap,
-                "No data loaded",
-                "Load the project results or train on your own CSVs first.",
-                "Open My Data",
-                lambda: self.show_page("mydata"),
-            )
-            return
-
-        box, body = self.card(
-            wrap,
-            "Chart source",
-            "every figure is generated live from the active dataset",
-        )
-        ctk.CTkLabel(
-            body,
-            text=(
-                f"{self.session.name} · {len(self.session.test):,} test flows · "
-                f"fusion threshold {self.session.threshold:.2f}"
-            ),
-            font=self.F_BODY,
-            text_color=TEXT,
-        ).pack(anchor="w", pady=4)
-        row = ctk.CTkFrame(body, fg_color=SURFACE)
-        row.pack(fill="x", pady=6)
-        ctk.CTkButton(
-            row, text="Use my own CSVs", command=lambda: self.show_page("mydata")
-        ).pack(side="left", padx=4)
-        ctk.CTkButton(
-            row, text="Reload project", command=self._reload_project
-        ).pack(side="left", padx=4)
-        ctk.CTkButton(
-            row, text="Refresh", fg_color=SURFACE2, hover_color="#22314c",
-            command=self._refresh_current_chart,
-        ).pack(side="left", padx=4)
-
-        body_row = ctk.CTkFrame(wrap, fg_color=BG)
-        body_row.pack(fill="both", expand=True, pady=(12, 0))
-        body_row.columnconfigure(1, weight=1)
-        body_row.rowconfigure(0, weight=1)
-
-        left = ctk.CTkFrame(body_row, fg_color=BG, width=340)
-        left.grid(row=0, column=0, sticky="nsw", padx=(0, 12))
-        ctk.CTkLabel(left, text="Charts", font=self.F_H1, text_color=TEXT).pack(anchor="w")
-        self.chart_list = ctk.CTkScrollableFrame(
-            left, fg_color=SURFACE, corner_radius=12, height=600
-        )
-        self.chart_list.pack(fill="both", expand=True, pady=(6, 0))
-        self.chart_buttons = {}
-        choices = (
-            gui_charts.custom_chart_choices()
-            if self.session.mode == "custom"
-            else gui_charts.chart_choices()
-        )
-        self.chart_keys = [k for k, _ in choices]
-        for key, label in choices:
-            btn = ctk.CTkButton(
-                self.chart_list,
-                text=label,
-                fg_color="transparent",
-                hover_color=SURFACE2,
-                text_color=MUTED,
-                font=self.F_SMALL,
-                anchor="w",
-                height=38,
-                corner_radius=8,
-                border_width=0,
-                command=lambda k=key: self._select_chart(k),
-            )
-            btn.pack(fill="x", padx=6, pady=2)
-            self.chart_buttons[key] = btn
-
-        right = ctk.CTkFrame(body_row, fg_color=BG)
-        right.grid(row=0, column=1, sticky="nsew")
-        self.preview_title = ctk.CTkLabel(
-            right, text="Select a chart", font=self.F_H1, text_color=TEXT, anchor="w"
-        )
-        self.preview_title.pack(anchor="w")
-        self.preview_status = ctk.CTkLabel(
-            right,
-            text="Generated live from the active dataset - no saved PNGs.",
-            font=self.F_SMALL,
-            text_color=MUTED,
-            anchor="w",
-        )
-        self.preview_status.pack(anchor="w", pady=(2, 8))
-        self.preview = ctk.CTkFrame(
-            right, fg_color=SURFACE, corner_radius=12, border_width=1, border_color=BORDER
-        )
-        self.preview.pack(fill="both", expand=True)
-        ctk.CTkLabel(
-            self.preview,
-            text="Pick a chart on the left.",
-            font=self.F_BODY,
-            text_color=MUTED,
-        ).pack(pady=50)
-        if self.chart_keys:
-            self._select_chart(self.chart_keys[0])
-
-    def _select_chart(self, key):
-        self._current_chart = key
-        label = dict(gui_charts.custom_chart_choices() if self.session.mode == "custom"
-                     else gui_charts.chart_choices()).get(key, key)
-        self.preview_title.configure(text=label)
-        for k, btn in self.chart_buttons.items():
-            btn.configure(
-                fg_color=SURFACE2 if k == key else "transparent",
-                text_color=ACCENT if k == key else MUTED,
-            )
-        self.preview_status.configure(text="Generating ...", text_color=AMBER)
-        for child in self.preview.winfo_children():
-            child.destroy()
-        self._chart_token += 1
-        self._generate_chart(self._chart_token)
-
-    def _generate_chart(self, token=None):
-        if not self._current_chart:
-            return
-        token = self._chart_token if token is None else token
-        key = self._current_chart
+            def flush(self):
+                pass
 
         def work():
+            def stage(key, name, detail):
+                self._post(self._custom_stage, token, key, name, detail)
+
             try:
-                if self.session.mode == "custom":
-                    fig = gui_charts.build_custom(key, self.session)
-                else:
-                    fig = gui_charts.build(key, self._score_fn)
-                self._post(self._embed_preview, fig, token)
+                with contextlib.redirect_stdout(QueueWriter(self)):
+                    session.run_custom(train_path, test_path, progress=stage)
+                self._post(self._finish_custom, token, session)
             except Exception as exc:  # noqa: BLE001
-                self._post(self._preview_error, str(exc), token)
+                self._post(self._fail_custom, token, f"{exc}\n{traceback.format_exc()}")
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _embed_preview(self, fig, token):
-        if token != self._chart_token or self.current != "charts":
+    def _custom_stage(self, token, key, name, detail):
+        """Update retained custom-run progress from a worker callback."""
+        if token != self._job_token:
             return
-        if not self.preview.winfo_exists():
+        self._custom_state["progress"] = int(STAGE_FRACTION.get(key, 0.05) * 1000)
+        self._custom_state["status"] = f"{name} — {detail}"
+        self._custom_state["color"] = ACCENT
+        self._append_custom_log(f"[{key}] {name}: {detail}", token)
+        if self.current == "mydata" and hasattr(self, "custom_status"):
+            self._render_custom_state()
+
+    def _finish_custom(self, token, run_session=None):
+        """Finish a custom run and retain its active-run summary."""
+        if token != self._job_token:
             return
-        for child in self.preview.winfo_children():
-            child.destroy()
-        self._embed_chart(self.preview, fig)
-        self.preview_status.configure(
-            text="Generated live from the active dataset - no saved PNGs.",
-            text_color=GREEN,
+        if run_session is not None:
+            self.session = run_session
+        self._busy = False
+        operating = self._operating()
+        error_count, total, rate = self._fusion_error_rate()
+        items = [
+            ("Training rows", self._num(len(self.session.train)), "active training CSV", ACCENT),
+            ("Test flows", self._num(len(self.session.test)), "active test CSV", ACCENT),
+            ("Fusion F1", self._pct(operating.get("f1")), f"threshold {self.session.threshold:.2f}", GREEN),
+            ("Attack recall", self._pct(operating.get("recall")), f"{self._num(operating.get('FN'))} missed", AMBER),
+            ("Test error rate", self._pct(rate, digits=2), f"{error_count:,} of {total:,} rows", RED),
+        ]
+        self._custom_state.update(
+            status=f"Complete — {len(self.session.test):,} test flows scored",
+            color=GREEN,
+            progress=1000,
+            running=False,
+            summary=items,
         )
+        self._append_custom_log("Done — metrics, tables and explanations are ready.", token)
+        self._update_source_card()
+        self._status("Custom data ready", GREEN)
+        self._session_changed()
+        if self.current == "mydata" and hasattr(self, "custom_status"):
+            self._render_custom_state()
 
-    def _preview_error(self, msg, token=None):
-        if token is not None and token != self._chart_token:
+    def _fail_custom(self, token, message):
+        """Report a custom training failure and restore the controls."""
+        if token != self._job_token:
             return
-        self.preview_status.configure(text=f"chart failed: {msg}", text_color=RED)
+        self._busy = False
+        self._custom_state.update(
+            status="Run failed — see the run output for details.",
+            color=RED,
+            running=False,
+        )
+        self._append_custom_log(message, token)
+        self._status("Custom run failed", RED)
+        if self.current == "mydata" and hasattr(self, "custom_status"):
+            self._render_custom_state()
+            QMessageBox.warning(self, "Custom run failed", str(message).split("\n")[0])
 
-    def _refresh_current_chart(self):
-        if self._current_chart:
-            self._select_chart(self._current_chart)
-
-    # ------------------------------------------------------------- tables --
-    def page_tables(self):
-        wrap = ctk.CTkFrame(self.content, fg_color=BG)
-        wrap.pack(fill="both", expand=True)
+    # ------------------------------------------------------------- charts --
+    def page_charts(self):
+        """Build an explicit, active-session chart generator."""
+        wrap, layout = self._page_wrap()
         if not self.session._loaded:
-            self._empty_state(
-                wrap,
-                "No data loaded",
-                "Run the pipeline or load your own CSVs before browsing tables.",
-                "Open My Data",
+            self._page_empty(
+                layout,
+                "No active dataset",
+                "Choose your CSVs or load the official project before generating charts.",
+                "Open My CSVs",
                 lambda: self.show_page("mydata"),
             )
             return
+        frame, body = card(wrap, "Chart source: active CSV run", "figures are generated on demand; no saved PNG previews are loaded")
+        body.addWidget(label(f"{self.session.name} · {len(self.session.test):,} test flows · fusion threshold {self.session.threshold:.2f}", 11, TEXT))
+        body.addWidget(label("Choose a chart and press Generate chart. ROC, PR and permutation charts may take longer because they use the active fitted models and test rows.", 10, MUTED, wrap=True))
+        controls = QWidget()
+        controls_layout = QHBoxLayout(controls)
+        controls_layout.setContentsMargins(0, 0, 0, 0)
+        self.chart_selector = QComboBox()
+        for key, title in gui_charts.session_chart_choices(self.session):
+            self.chart_selector.addItem(title, key)
+        controls_layout.addWidget(self.chart_selector, 1)
+        self.generate_chart_button = button("Generate chart", self._generate_chart, primary=True)
+        controls_layout.addWidget(self.generate_chart_button)
+        controls_layout.addWidget(button("Use my CSVs", lambda: self.show_page("mydata"), secondary=True))
+        body.addWidget(controls)
+        self.chart_description = label(CHART_DESCRIPTIONS.get(self.chart_selector.currentData(), ""), 10, MUTED, wrap=True)
+        body.addWidget(self.chart_description)
+        self.chart_selector.currentIndexChanged.connect(self._chart_selection_changed)
+        layout.addWidget(frame)
 
-        box, body = self.card(
-            wrap,
-            "Metric tables and JSON",
-            "every CSV in results/tables/ and results/metrics/, plus the custom run",
-        )
-        self.search_var = tk.StringVar()
-        entry = ctk.CTkEntry(
-            body,
-            textvariable=self.search_var,
-            placeholder_text="filter tables ...",
-            font=self.F_BODY,
-            fg_color=SURFACE2,
-            border_color=BORDER,
-            text_color=TEXT,
-        )
-        entry.pack(side="left", fill="x", expand=True)
-        entry.bind("<KeyRelease>", lambda _e: self._refresh_tables(self.search_var.get()))
-        ctk.CTkButton(
-            body, text="Refresh", command=self._refresh_tables
-        ).pack(side="left", padx=6)
-        ctk.CTkButton(
-            body, text="Open file", fg_color=SURFACE2, hover_color="#22314c",
-            command=self._open_selected_table,
-        ).pack(side="left", padx=6)
-        self.table_status = ctk.CTkLabel(
-            body, text="", font=self.F_SMALL, text_color=MUTED
-        )
-        self.table_status.pack(side="left", padx=10)
+        preview_card, preview_body = card(wrap, "Chart preview", "Qt canvas with zoom, pan and export controls")
+        self.chart_preview_status = label("Choose a chart, then click Generate chart.", 10, MUTED)
+        preview_body.addWidget(self.chart_preview_status)
+        self.chart_preview = QFrame()
+        self.chart_preview.setObjectName("PreviewCard")
+        self.chart_preview_layout = QVBoxLayout(self.chart_preview)
+        self.chart_preview_layout.setContentsMargins(8, 8, 8, 8)
+        self.chart_preview_layout.addWidget(label("No chart generated yet.", 11, MUTED))
+        preview_body.addWidget(self.chart_preview, 1)
+        layout.addWidget(preview_card, 1)
+        self._current_chart_key = self.chart_selector.currentData()
 
-        body_row = ctk.CTkFrame(wrap, fg_color=BG)
-        body_row.pack(fill="both", expand=True, pady=(12, 0))
-        body_row.columnconfigure(1, weight=1)
-        body_row.rowconfigure(0, weight=1)
+    def _chart_selection_changed(self, _index=0):
+        """Update the description without silently generating a heavy chart."""
+        self._current_chart_key = self.chart_selector.currentData()
+        self.chart_description.setText(CHART_DESCRIPTIONS.get(self._current_chart_key, ""))
+        self.chart_preview_status.setText("Selection changed — click Generate chart to draw it.")
+        self.chart_preview_status.setStyleSheet(f"color: {MUTED};")
 
-        left = ctk.CTkFrame(body_row, fg_color=BG, width=340)
-        left.grid(row=0, column=0, sticky="nsw", padx=(0, 12))
-        ctk.CTkLabel(left, text="Files", font=self.F_H1, text_color=TEXT).pack(anchor="w")
-        self.table_list = ctk.CTkScrollableFrame(
-            left, fg_color=SURFACE, corner_radius=12, height=600
-        )
-        self.table_list.pack(fill="both", expand=True, pady=(6, 0))
-
-        right = ctk.CTkFrame(body_row, fg_color=BG)
-        right.grid(row=0, column=1, sticky="nsew")
-        self.table_head = ctk.CTkLabel(
-            right, text="No table loaded", font=self.F_H1, text_color=TEXT, anchor="w"
-        )
-        self.table_head.pack(anchor="w")
-        self.table_host = ctk.CTkFrame(right, fg_color=SURFACE, corner_radius=12,
-                                      border_width=1, border_color=BORDER)
-        self.table_host.pack(fill="both", expand=True, pady=(8, 0))
-        self._table_token += 1
-        self._refresh_tables()
-        preferred = next(
-            (name for name in ("metrics_summary.csv", "error_by_family.csv")
-             if name in self._table_map),
-            next(iter(self._table_map), None),
-        )
-        if preferred:
-            self.after(80, lambda name=preferred: self._load_table(name))
-
-    def _refresh_tables(self, filt=None):
-        if filt is None:
-            filt = getattr(self, "search_var", tk.StringVar()).get().lower()
-        for child in self.table_list.winfo_children():
-            child.destroy()
-        self._table_map = {}
-        self._table_buttons = {}
-        paths = []
-        paths.extend(sorted(TABLES_DIR.glob("*.csv")))
-        paths.extend(sorted(METRICS_DIR.glob("*.json")))
-        if self.session.mode == "custom":
-            paths.extend(sorted(CUSTOM_TABLES.glob("*.csv")))
-            paths.extend(sorted(CUSTOM_METRICS.glob("*.json")))
-        seen = set()
-        for p in paths:
-            if p.name in seen:
-                continue
-            seen.add(p.name)
-            if filt and filt not in p.name.lower():
-                continue
-            btn = ctk.CTkButton(
-                self.table_list,
-                text=p.name,
-                fg_color="transparent",
-                hover_color=SURFACE2,
-                text_color=MUTED,
-                font=self.F_SMALL,
-                anchor="w",
-                height=34,
-                corner_radius=8,
-                border_width=0,
-                command=lambda n=p.name: self._load_table(n),
-            )
-            btn.pack(fill="x", padx=6, pady=2)
-            self._table_map[p.name] = p
-            self._table_buttons[p.name] = btn
-        if not self._table_map:
-            ctk.CTkLabel(
-                self.table_list, text="No matching files", font=self.F_SMALL,
-                text_color=MUTED,
-            ).pack(padx=12, pady=20)
-        self.table_status.configure(text=f"{len(self._table_map)} files")
-
-    def _load_table(self, name, token=None):
-        path = self._table_map.get(name)
-        if path is None:
+    def _generate_chart(self):
+        """Generate the selected chart from the current session."""
+        key = self.chart_selector.currentData()
+        if not key:
             return
-        token = self._table_token if token is None else token
-        self._table_name = name
-        self.table_status.configure(text="loading ...", text_color=ACCENT)
+        self._current_chart_key = key
+        self._chart_token += 1
+        token = self._chart_token
+        generation = self._session_generation
+        _clear_layout(self.chart_preview_layout)
+        loading = label("Generating from the active session…", 11, AMBER)
+        self.chart_preview_layout.addWidget(loading)
+        self.chart_preview_status.setText("Generating — the UI remains available.")
+        self.chart_preview_status.setStyleSheet(f"color: {AMBER};")
+        self.generate_chart_button.setEnabled(False)
 
         def work():
             try:
-                rows, cols, is_json, raw = self._read_table(path)
-                err = None
+                figure = gui_charts.build_session(key, self.session)
+                self._post(self._chart_preview_ready, figure, token, generation)
             except Exception as exc:  # noqa: BLE001
-                rows, cols, is_json, raw, err = None, None, False, None, exc
-            self._post(self._show_table, name, rows, cols, is_json, raw, err, token)
+                self._post(self._chart_preview_error, str(exc), token, generation)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _chart_preview_ready(self, figure, token, generation):
+        """Embed a selected chart after its worker finishes."""
+        if token != self._chart_token or generation != self._session_generation:
+            return
+        self.generate_chart_button.setEnabled(True)
+        _clear_layout(self.chart_preview_layout)
+        self.chart_preview_layout.addWidget(ChartView(figure, self.chart_preview, height=430, toolbar=True))
+        self.chart_preview_status.setText("Generated from the active CSV run — no saved PNG loaded.")
+        self.chart_preview_status.setStyleSheet(f"color: {GREEN};")
+
+    def _chart_preview_error(self, message, token, generation):
+        """Show a selected-chart generation error."""
+        if token != self._chart_token or generation != self._session_generation:
+            return
+        self.generate_chart_button.setEnabled(True)
+        _clear_layout(self.chart_preview_layout)
+        self.chart_preview_layout.addWidget(label(f"Chart could not be generated: {message}", 11, RED, wrap=True))
+        self.chart_preview_status.setText("Generation failed")
+        self.chart_preview_status.setStyleSheet(f"color: {RED};")
+
+    # ------------------------------------------------------------- tables --
+    def page_tables(self):
+        """Build a native Qt metric/table browser for only the active run."""
+        wrap, layout = self._page_wrap()
+        if not self.session._loaded:
+            self._page_empty(
+                layout,
+                "No tables available",
+                "Load a dataset or complete a run before browsing tables.",
+                "Open My CSVs",
+                lambda: self.show_page("mydata"),
+            )
+            return
+        frame, body = card(wrap, "Active-run tables", "CSV metrics, JSON metadata and rows from your active test file")
+        controls = QWidget()
+        controls_layout = QHBoxLayout(controls)
+        controls_layout.setContentsMargins(0, 0, 0, 0)
+        self.table_selector = QComboBox()
+        controls_layout.addWidget(self.table_selector, 1)
+        self.table_search = QLineEdit()
+        self.table_search.setPlaceholderText("Search rows…")
+        self.table_search.textChanged.connect(self._filter_table)
+        controls_layout.addWidget(self.table_search)
+        controls_layout.addWidget(button("Refresh", self._refresh_tables, secondary=True))
+        self.open_table_button = button("Open file", self._open_selected_table, secondary=True)
+        controls_layout.addWidget(self.open_table_button)
+        body.addWidget(controls)
+        layout.addWidget(frame)
+
+        table_card, table_body = card(wrap, "Table viewer", "click a column heading to sort")
+        self.table_head = label("No table loaded", 13, TEXT, True)
+        table_body.addWidget(self.table_head)
+        self.table_host = QFrame()
+        self.table_host_layout = QVBoxLayout(self.table_host)
+        self.table_host_layout.setContentsMargins(0, 0, 0, 0)
+        table_body.addWidget(self.table_host, 1)
+        self.table_status = label("", 10, MUTED)
+        table_body.addWidget(self.table_status)
+        layout.addWidget(table_card, 1)
+        self.table_selector.currentIndexChanged.connect(
+            lambda _index: self._load_table(self.table_selector.currentData())
+        )
+        self._refresh_tables()
+
+    def _refresh_tables(self, _checked=False):
+        """List tables from the active run, never mixing official and custom files."""
+        if not hasattr(self, "table_selector"):
+            return
+        previous = self.table_selector.currentText()
+        self._table_map = {"active_test": None}
+        directories = [self.session.tables_dir]
+        self._table_map.update({path.name: path for path in sorted(directories[0].glob("*.csv"))})
+        self._table_map.update({path.name: path for path in sorted(self.session.metrics_dir.glob("*.json"))})
+        self.table_selector.blockSignals(True)
+        self.table_selector.clear()
+        self.table_selector.addItem("Active test rows (first 500)", "active_test")
+        for name in self._table_map:
+            if name != "active_test":
+                self.table_selector.addItem(name, name)
+        self.table_selector.blockSignals(False)
+        index = self.table_selector.findText(previous)
+        if index < 0:
+            index = self.table_selector.findData("metrics_summary.csv")
+        index = max(index, 0)
+        self.table_selector.setCurrentIndex(index)
+        self._load_table(self.table_selector.currentData())
+
+    def _on_table_selected(self, name):
+        """Load the table selected in the combo box."""
+        self._load_table(name)
+
+    def _load_table(self, name, token=None):
+        """Read a CSV/JSON or the active test rows in a worker."""
+        if name not in self._table_map:
+            return
+        self._table_token += 1
+        token = self._table_token if token is None else token
+        generation = self._session_generation
+        path = self._table_map[name]
+        self.table_status.setText("Loading…")
+        self.table_status.setStyleSheet(f"color: {ACCENT};")
+
+        def work():
+            try:
+                if name == "active_test":
+                    frame = self.session.test.head(MAX_TABLE_ROWS)
+                    rows, columns, is_json, raw = frame.values.tolist(), list(frame.columns), False, None
+                else:
+                    rows, columns, is_json, raw = self._read_table(path)
+                self._post(self._show_table, name, rows, columns, is_json, raw, None, token, generation)
+            except Exception as exc:  # noqa: BLE001
+                self._post(self._show_table, name, None, None, False, None, str(exc), token, generation)
 
         threading.Thread(target=work, daemon=True).start()
 
     @staticmethod
     def _read_table(path):
-        """Return (rows, cols, is_json, raw_json) for a CSV or JSON result."""
-        if path.suffix == ".csv":
-            df = pd.read_csv(path).fillna("")
-            return df.values.tolist(), list(df.columns), False, None
-        data = json.loads(Path(path).read_text())
+        """Return rows, columns, JSON flag and raw JSON for a result file."""
+        path = Path(path)
+        if path.suffix.lower() == ".csv":
+            frame = pd.read_csv(path)
+            return frame.head(MAX_TABLE_ROWS).values.tolist(), list(frame.columns), False, None
+        data = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(data, list) and data and isinstance(data[0], dict):
-            cols = list(dict.fromkeys(k for r in data for k in r))
-            rows = [[App._cell(r.get(c)) for c in cols] for r in data]
-            return rows, cols, False, None
+            columns = list(dict.fromkeys(key for row in data for key in row))
+            rows = [[App._cell(row.get(column)) for column in columns] for row in data[:MAX_TABLE_ROWS]]
+            return rows, columns, False, None
         if isinstance(data, dict):
-            dicts = {k: v for k, v in data.items() if isinstance(v, dict)}
-            if dicts:
-                cols = list(dict.fromkeys(k for v in dicts.values() for k in v))
-                rows = [[name] + [App._cell(v.get(c)) for c in cols]
-                        for name, v in dicts.items()]
-                return rows, ["approach"] + cols, False, None
+            dictionaries = {key: value for key, value in data.items() if isinstance(value, dict)}
+            if dictionaries:
+                columns = list(dict.fromkeys(key for value in dictionaries.values() for key in value))
+                rows = [[key] + [App._cell(value.get(column)) for column in columns] for key, value in dictionaries.items()]
+                return rows[:MAX_TABLE_ROWS], ["approach"] + columns, False, None
             return None, None, True, json.dumps(data, indent=2)
         return None, None, True, json.dumps(data, indent=2)
 
     @staticmethod
     def _cell(value):
-        if isinstance(value, float):
-            text = f"{value:.4f}".rstrip("0").rstrip(".")
-            return text + ".0" if "." not in text else text
-        if isinstance(value, list) and value and isinstance(value[0], dict):
-            return f"[{len(value)} records]"
-        if isinstance(value, (dict, list)):
+        """Format a nested JSON value for a table cell."""
+        if isinstance(value, (dict, list, tuple)):
             text = json.dumps(value)
-            return text if len(text) <= 60 else text[:57] + "..."
-        return "" if value is None else str(value)
+            return text if len(text) <= 80 else text[:77] + "…"
+        if isinstance(value, float) and np.isnan(value):
+            return "—"
+        return str(value) if value is not None else "—"
 
-    def _show_table(self, name, rows, cols, is_json, raw, err, token):
-        if token != self._table_token or self.current != "tables":
+    def _show_table(self, name, rows, columns, is_json, raw, error, token, generation):
+        """Render a loaded table or JSON document."""
+        if token != self._table_token or generation != self._session_generation:
             return
-        for child in self.table_host.winfo_children():
-            child.destroy()
-        if err is not None:
-            ctk.CTkLabel(
-                self.table_host, text=f"failed: {err}", font=self.F_SMALL,
-                text_color=RED, wraplength=900, justify="left",
-            ).pack(padx=20, pady=20, anchor="w")
-            self.table_head.configure(text=name)
-            self.table_status.configure(text="failed", text_color=RED)
+        _clear_layout(self.table_host_layout)
+        self.table = None
+        self.table_head.setText(name)
+        self._table_path = self._table_map.get(name)
+        self.open_table_button.setEnabled(self._table_path is not None)
+        if error:
+            self.table_host_layout.addWidget(label(f"Could not load table: {error}", 11, RED, wrap=True))
+            self.table_status.setText("Load failed")
+            self.table_status.setStyleSheet(f"color: {RED};")
             return
         if is_json:
-            text = ctk.CTkTextbox(
-                self.table_host, font=self.F_MONO, fg_color=SURFACE2, text_color=TEXT,
-                border_width=0, wrap="word",
-            )
-            text.pack(fill="both", expand=True, padx=12, pady=12)
-            text.insert("1.0", raw or "")
-            text.configure(state="disabled")
-            self.table_head.configure(text=name)
-            self.table_status.configure(text="JSON document", text_color=MUTED)
+            viewer = QPlainTextEdit()
+            viewer.setReadOnly(True)
+            viewer.setPlainText(raw or "")
+            self.table_host_layout.addWidget(viewer)
+            self.table_status.setText("JSON document")
+            self.table_status.setStyleSheet(f"color: {MUTED};")
             return
-        self._table_rows = rows
-        self._table_cols = cols
-        self._table_sort = None
-        self._table_desc = False
-        self.table_head.configure(text=f"{name} ({len(rows):,} rows)")
-        self._populate_table()
+        self.table = DataTable(columns)
+        self.table.set_rows(rows)
+        self.table_host_layout.addWidget(self.table)
+        self.table_status.setText(f"{len(rows):,} rows shown (maximum {MAX_TABLE_ROWS:,}) · search or click a heading to sort")
+        self.table_status.setStyleSheet(f"color: {MUTED};")
 
-    def _populate_table(self):
-        for child in self.table_host.winfo_children():
-            child.destroy()
-        filt = self.search_var.get().lower().strip() if hasattr(self, "search_var") else ""
-        rows = self._table_rows
-        if filt:
-            rows = [
-                r for r in rows
-                if any(filt in str(v).lower() for v in r)
-            ]
-        if self._table_sort is not None and self._table_sort < len(self._table_cols):
-            idx = self._table_sort
-            rows = sorted(
-                rows,
-                key=lambda r: r[idx] if idx < len(r) else "",
-                reverse=self._table_desc,
-            )
-        shown = rows[:MAX_TABLE_ROWS]
-        frame = ctk.CTkFrame(self.table_host, fg_color=SURFACE)
-        frame.pack(fill="both", expand=True, padx=10, pady=10)
-        frame.grid_rowconfigure(0, weight=1)
-        frame.grid_columnconfigure(0, weight=1)
-
-        tv = ttk.Treeview(frame, columns=self._table_cols, show="headings",
-                          selectmode="extended")
-        for i, c in enumerate(self._table_cols):
-            tv.heading(
-                c,
-                text=str(c),
-                command=lambda ci=i: self._sort_table(ci),
-            )
-            maxlen = max([len(str(c))] + [len(str(r[i])) if i < len(r) else 0 for r in self._table_rows[:500]])
-            width = min(360, max(110, maxlen * 7))
-            tv.column(c, width=width, anchor="center", stretch=True)
-        for i, row in enumerate(shown):
-            tv.insert("", "end", values=row, tags=("even" if i % 2 == 0 else "odd",))
-        tv.tag_configure("even", background=SURFACE)
-        tv.tag_configure("odd", background=SURFACE2)
-        tv.grid(row=0, column=0, sticky="nsew")
-        vsb = ttk.Scrollbar(frame, orient="vertical", command=tv.yview)
-        hsb = ttk.Scrollbar(frame, orient="horizontal", command=tv.xview)
-        tv.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
-        vsb.grid(row=0, column=1, sticky="ns")
-        hsb.grid(row=1, column=0, sticky="ew")
-        self.table_status.configure(
-            text=f"showing {len(shown):,} of {len(self._table_rows):,} rows",
-            text_color=MUTED,
-        )
-
-    def _sort_table(self, index):
-        if self._table_sort == index:
-            self._table_desc = not self._table_desc
-        else:
-            self._table_sort = index
-            self._table_desc = False
-        self._populate_table()
+    def _filter_table(self, _text=""):
+        """Filter the currently visible table rows."""
+        if not hasattr(self, "table") or not isinstance(getattr(self, "table", None), DataTable):
+            return
+        visible = self.table.filter_rows(self.table_search.text())
+        self.table_status.setText(f"{visible:,} of {self.table.rowCount():,} rows match the search")
 
     def _open_selected_table(self):
-        name = self._table_name or next(iter(self._table_map), None)
-        if name is None:
-            return
-        path = self._table_map[name]
-        try:
-            if os.name == "nt":
-                os.startfile(str(path))  # type: ignore[attr-defined]
-            else:
-                subprocess.Popen(["xdg-open", str(path)])
-        except Exception as exc:  # noqa: BLE001
-            messagebox.showerror("Could not open file", str(exc))
+        """Open the selected result file in the OS application."""
+        if self._table_path is not None:
+            self._open_path(self._table_path)
 
     # -------------------------------------------------------- error analysis --
     def page_errors(self):
-        wrap = ctk.CTkFrame(self.content, fg_color=BG)
-        wrap.pack(fill="both", expand=True)
-        if not self.session._loaded:
-            self._empty_state(
-                wrap,
+        """Build an actionable error-analysis and triage workspace."""
+        wrap, layout = self._page_wrap()
+        if not self.session._loaded or not self.session.error:
+            self._page_empty(
+                layout,
                 "No error analysis available",
-                "Run the pipeline or load your own CSVs to build the error breakdown.",
-                "Open My Data",
+                "Complete a pipeline or custom run to calculate missed attacks and false alarms.",
+                "Open My CSVs",
                 lambda: self.show_page("mydata"),
             )
             return
-        e = self.session.error
-        t = self.session.tuning
-        if not e:
-            self._empty_state(
-                wrap,
-                "No error analysis available",
-                "The error analysis is missing. Run the pipeline or a custom run.",
-            )
-            return
-
-        thr = self.session.threshold
-        ops = t.get("test_operating_points", {})
-        op = ops.get(f"tuned_f1_{thr:.2f}") or self.session.results.get("Score Fusion (avg)", {})
-        fp = op.get("FP", 0)
-        tn = op.get("TN", 0)
+        error = self.session.error
+        operating = self._operating()
+        fp = operating.get("FP", error.get("false_alarms", 0)) or 0
+        normal_count = int((self.session.y_test == 0).sum()) if self.session.y_test is not None else 0
+        tn = operating.get("TN")
+        if tn is None:
+            tn = normal_count - fp
         fpr = fp / (tn + fp) if (tn + fp) else 0
-
-        kpis = ctk.CTkFrame(wrap, fg_color=BG)
-        kpis.pack(fill="x")
+        error_count, total, rate = self._fusion_error_rate()
         items = [
-            ("Attacks missed", self._num(e.get("missed_attacks")), "fusion at tuned threshold"),
-            ("False alarms", self._num(e.get("false_alarms")), f"{fpr * 100:.1f}% of normal flows"),
-            ("Voting misses", self._num(e.get("majority_missed_attacks")), "3/5 committee"),
-            ("Fusion F1", f"{op.get('f1', 0) * 100:.1f}%", "tuned operating point"),
+            ("Attacks missed", self._num(error.get("missed_attacks")), "fusion at tuned threshold", RED),
+            ("False alarms", self._num(error.get("false_alarms")), f"{fpr * 100:.1f}% of normal flows", AMBER),
+            ("Voting misses", self._num(error.get("majority_missed_attacks")), "3/5 committee", ACCENT_2),
+            ("Fusion F1", self._pct(operating.get("f1")), f"threshold {self.session.threshold:.2f}", GREEN),
+            ("Test error rate", self._pct(rate, digits=2), f"{error_count:,} of {total:,} rows · FP + FN", RED),
         ]
-        for i, (lab, val, sub) in enumerate(items):
-            self.kpi(kpis, lab, val, sub).grid(
-                row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0), pady=8
-            )
-            kpis.columnconfigure(i, weight=1)
-
-        body_row = ctk.CTkFrame(wrap, fg_color=BG)
-        body_row.pack(fill="both", expand=True, pady=(8, 0))
-        body_row.columnconfigure(0, weight=3)
-        body_row.columnconfigure(1, weight=2)
-        body_row.rowconfigure(0, weight=1)
-
-        left = ctk.CTkFrame(body_row, fg_color=BG)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
-        right = ctk.CTkFrame(body_row, fg_color=BG)
-        right.grid(row=0, column=1, sticky="nsew")
-
-        box, body = self.card(left, "Missed attacks by family", "fusion detector, official/custom test set")
-        cols = ("family", "test_support", "attacks", "missed", "family_recall")
-        tv = ttk.Treeview(body, columns=cols, show="headings", height=9)
-        for c, h, w in [
-            ("family", "Family", 150),
-            ("test_support", "Test rows", 100),
-            ("attacks", "Attacks", 100),
-            ("missed", "Missed", 90),
-            ("family_recall", "Recall", 100),
-        ]:
-            tv.heading(c, text=h)
-            tv.column(c, width=w, anchor="w" if c == "family" else "center")
-        for f in sorted(e.get("by_family", []), key=lambda r: r["missed"], reverse=True):
-            rec = f.get("family_recall")
-            tv.insert(
-                "", "end",
-                values=(
-                    f["family"],
-                    self._num(f["test_support"]),
-                    self._num(f["attacks"]),
-                    self._num(f["missed"]),
-                    f"{rec * 100:.1f}%" if rec is not None else "-",
-                ),
-                tags=("miss",) if f["missed"] > 0 else (),
-            )
-        tv.tag_configure("miss", background="#3a2230")
-        tv.pack(fill="both", expand=True)
-        self._draw_chart(body, "custom_families" if self.session.mode == "custom" else "error_by_family")
-
-        box2, body2 = self.card(left, "Committee agreement", "errors per vote count")
-        cols2 = ("votes", "records", "missed_attacks", "false_alarms")
-        tv2 = ttk.Treeview(body2, columns=cols2, show="headings", height=7)
-        for c, h, w in [
-            ("votes", "Models voting attack", 180),
-            ("records", "Records", 110),
-            ("missed_attacks", "Missed attacks", 150),
-            ("false_alarms", "False alarms", 130),
-        ]:
-            tv2.heading(c, text=h)
-            tv2.column(c, width=w, anchor="w" if c == "votes" else "center")
-        for b in e.get("vote_bands", []):
-            tv2.insert(
-                "", "end",
-                values=(
-                    f"{b['votes']}/5",
-                    self._num(b["records"]),
-                    self._num(b["missed_attacks"]),
-                    self._num(b["false_alarms"]),
-                ),
-            )
-        tv2.pack(fill="x")
-        self._draw_chart(
-            body2,
-            "custom_vote_bands" if self.session.mode == "custom" else "vote_bands",
+        layout.addWidget(self._kpi_grid(items, columns=5))
+        provenance_card, provenance_body = card(
+            wrap,
+            "Where these tables come from",
+            "saved active-run artifacts versus on-demand calculations",
         )
-
-        box3, body3 = self.card(right, "Operating points", "thresholds applied once to the test set")
-        cols3 = ("point", "threshold", "precision", "recall", "f1", "FP", "FN")
-        tv3 = ttk.Treeview(body3, columns=cols3, show="headings", height=7)
-        for c, h, w in [
-            ("point", "Point", 170),
-            ("threshold", "Threshold", 100),
-            ("precision", "Precision", 100),
-            ("recall", "Recall", 90),
-            ("f1", "F1", 90),
-            ("FP", "False alarms", 110),
-            ("FN", "Missed attacks", 130),
-        ]:
-            tv3.heading(c, text=h)
-            tv3.column(c, width=w, anchor="w" if c == "point" else "center")
-        labels = {
-            "default_0.50": "Default 0.50",
-        }
-        for key, val in ops.items():
-            label = labels.get(key, key)
-            if key.startswith("tuned_f1_"):
-                label = f"Tuned F1 ({key.split('_')[-1]})"
-            elif key.startswith("safety_first_"):
-                label = f"Safety-first ({key.split('_')[-1]})"
-            tv3.insert(
-                "", "end",
-                values=(
-                    label,
-                    f"{float(key.split('_')[-1]):.2f}" if "_" in key else "0.50",
-                    f"{val.get('precision', 0) * 100:.1f}%",
-                    f"{val.get('recall', 0) * 100:.1f}%",
-                    f"{val.get('f1', 0) * 100:.1f}%",
-                    self._num(val.get("FP")),
-                    self._num(val.get("FN")),
-                ),
+        provenance_body.addWidget(
+            label(
+                f"Saved artifacts: {self.session.metrics_dir / 'error_analysis.json'} supplies the error KPIs, vote bands and family rows; "
+                f"{self.session.tables_dir / 'error_by_family.csv'} is the matching saved family export; "
+                f"{self.session.metrics_dir / 'threshold_tuning.json'} supplies operating points. "
+                "The test error rate and charts are calculated on demand from the active session. Failed-flow triage below is also generated on demand, not loaded from a saved table.",
+                10,
+                MUTED,
+                wrap=True,
             )
-        tv3.pack(fill="x")
+        )
+        layout.addWidget(provenance_card)
 
-        box4, body4 = self.card(right, "Confidence intervals", "bootstrap 95% CI at the tuned point")
-        ci = t.get("bootstrap_ci_95", {})
+        grid = QWidget()
+        grid_layout = QGridLayout(grid)
+        grid_layout.setContentsMargins(0, 0, 0, 0)
+        grid_layout.setSpacing(12)
+        grid_layout.setColumnStretch(0, 1)
+        grid_layout.setColumnStretch(1, 1)
+        family_card, family_body = card(grid, "Missed attacks by family", "saved family table · chart generated on demand")
+        family_table = DataTable(["Family", "Test rows", "Attacks", "Missed", "Recall"])
+        family_rows = []
+        for row in sorted(error.get("by_family", []), key=lambda item: item.get("missed", 0), reverse=True):
+            recall = row.get("family_recall")
+            family_rows.append([
+                TableCell(str(row.get("family", "")), row.get("family", "")),
+                TableCell(self._num(row.get("test_support")), row.get("test_support"), align="right"),
+                TableCell(self._num(row.get("attacks")), row.get("attacks"), align="right"),
+                TableCell(self._num(row.get("missed")), row.get("missed"), RED if row.get("missed", 0) else GREEN, "right"),
+                TableCell(self._pct(recall), recall if recall is not None else -1, RED if recall is not None and recall < 0.95 else GREEN, "right"),
+            ])
+        family_table.set_rows(family_rows)
+        family_body.addWidget(family_table)
+        self._draw_chart(family_body, "family_errors", height=260)
+        grid_layout.addWidget(family_card, 0, 0)
+
+        vote_card, vote_body = card(grid, "Committee agreement", "saved vote bands in error_analysis.json · chart on demand")
+        vote_table = DataTable(["Attack votes", "Records", "Missed attacks", "False alarms"])
+        vote_rows = []
+        for row in error.get("vote_bands", []):
+            vote_rows.append([
+                TableCell(f"{row.get('votes', 0)}/5", row.get("votes", 0)),
+                TableCell(self._num(row.get("records")), row.get("records"), align="right"),
+                TableCell(self._num(row.get("missed_attacks")), row.get("missed_attacks"), align="right"),
+                TableCell(self._num(row.get("false_alarms")), row.get("false_alarms"), align="right"),
+            ])
+        vote_table.set_rows(vote_rows)
+        vote_body.addWidget(vote_table)
+        self._draw_chart(vote_body, "vote_bands", height=260)
+        grid_layout.addWidget(vote_card, 0, 1)
+        layout.addWidget(grid)
+
+        lower = QWidget()
+        lower_layout = QGridLayout(lower)
+        lower_layout.setContentsMargins(0, 0, 0, 0)
+        lower_layout.setSpacing(12)
+        lower_layout.setColumnStretch(0, 2)
+        lower_layout.setColumnStretch(1, 1)
+        operating_card, operating_body = card(lower, "Operating points", "saved threshold_tuning.json · validation selection, test evaluation")
+        operating_table = DataTable(["Point", "Threshold", "Precision", "Recall", "F1", "FP", "FN"])
+        operating_rows = []
+        for key, values in self.session.tuning.get("test_operating_points", {}).items():
+            threshold = key.rsplit("_", 1)[-1]
+            point = key.replace("default_", "Default ").replace("tuned_f1_", "Tuned F1 ").replace("safety_first_", "Safety-first ")
+            operating_rows.append([
+                TableCell(point, point),
+                TableCell(f"{float(threshold):.2f}", float(threshold), align="right"),
+                TableCell(self._pct(values.get("precision")), values.get("precision"), align="right"),
+                TableCell(self._pct(values.get("recall")), values.get("recall"), align="right"),
+                TableCell(self._pct(values.get("f1")), values.get("f1"), align="right"),
+                TableCell(self._num(values.get("FP")), values.get("FP"), align="right"),
+                TableCell(self._num(values.get("FN")), values.get("FN"), align="right"),
+            ])
+        operating_table.set_rows(operating_rows)
+        operating_body.addWidget(operating_table)
+        ci = self.session.tuning.get("bootstrap_ci_95", {})
         if ci.get("f1"):
-            lines = [
-                f"F1: {ci['f1'][0] * 100:.1f}% - {ci['f1'][1] * 100:.1f}%",
-                f"Recall: {ci['recall'][0] * 100:.1f}% - {ci['recall'][1] * 100:.1f}%",
-                f"Precision: {ci['precision'][0] * 100:.1f}% - {ci['precision'][1] * 100:.1f}%",
-                f"ROC-AUC: {ci['roc_auc'][0]:.3f} - {ci['roc_auc'][1]:.3f}",
-            ]
-        else:
-            lines = ["Bootstrap intervals are not available for this run."]
-        ctk.CTkLabel(
-            body4, text="\n".join(lines), font=self.F_BODY, text_color=TEXT,
-            wraplength=520, justify="left",
-        ).pack(anchor="w", pady=8)
+            operating_body.addWidget(label(f"Bootstrap 95% CI — F1 {self._pct(ci['f1'][0])}–{self._pct(ci['f1'][1])}; recall {self._pct(ci['recall'][0])}–{self._pct(ci['recall'][1])}", 10, MUTED, wrap=True))
+        lower_layout.addWidget(operating_card, 0, 0)
+        read_card, read_body = card(lower, "Analyst read", "what to do next")
+        read_body.addWidget(label(self._error_text(error, operating, fpr), 11, TEXT, wrap=True))
+        lower_layout.addWidget(read_card, 0, 1)
+        layout.addWidget(lower)
 
-        box5, body5 = self.card(right, "Analyst read", "what the numbers mean and what to do")
-        ctk.CTkLabel(
-            body5, text=self._error_text(e, t, op, fpr), font=self.F_BODY, text_color=TEXT,
-            wraplength=560, justify="left",
-        ).pack(anchor="w", pady=8)
+        triage_card, triage_body = card(wrap, "Failed-flow triage", "generated on demand from active test rows · not a saved table")
+        triage_controls = QWidget()
+        triage_layout = QHBoxLayout(triage_controls)
+        triage_layout.setContentsMargins(0, 0, 0, 0)
+        self.error_kind = QComboBox()
+        for text, value in (("All errors", "all"), ("Missed attacks", "missed"), ("False alarms", "false"), ("Majority misses", "majority_missed"), ("Model disagreement", "disagreement")):
+            self.error_kind.addItem(text, value)
+        triage_layout.addWidget(self.error_kind)
+        self.load_error_examples_button = button("Load failed flows", self._load_error_examples, primary=True)
+        self.load_error_examples_button.setToolTip("The first load scores the active test set; later loads reuse its cached scores.")
+        triage_layout.addWidget(self.load_error_examples_button)
+        self.open_error_flow_button = button("Open selected in Analyze Flow", self._open_error_flow, secondary=True)
+        self.open_error_flow_button.setEnabled(False)
+        triage_layout.addWidget(self.open_error_flow_button)
+        triage_layout.addStretch(1)
+        triage_body.addWidget(triage_controls)
+        self.error_examples_status = label(
+            "Choose an error type and load up to 100 actual failed flows. The first load scores the test set; later loads reuse cached scores.",
+            10,
+            MUTED,
+            wrap=True,
+        )
+        triage_body.addWidget(self.error_examples_status)
+        self.error_examples_table = DataTable(["Row", "Family", "Actual", "Fusion", "Majority", "Votes", "Fused score"])
+        self.error_examples_table.setMinimumHeight(220)
+        self.error_examples_table.itemSelectionChanged.connect(self._error_selection_changed)
+        triage_body.addWidget(self.error_examples_table)
+        layout.addWidget(triage_card)
 
-    def _error_text(self, e, t, op, fpr):
-        by_family = sorted(e.get("by_family", []), key=lambda r: r["missed"], reverse=True)
-        worst = by_family[0] if by_family else {}
-        rare = [
-            r for r in by_family
-            if r.get("attacks") and r["attacks"] < 1000
-        ]
+    def _error_text(self, error, operating, fpr):
+        """Write a concrete, cautious error-analysis recommendation."""
+        families = sorted(error.get("by_family", []), key=lambda row: row.get("missed", 0), reverse=True)
+        worst = families[0] if families else {}
+        rare = [row for row in families if row.get("attacks", 0) and row["attacks"] < 1000]
         rare_text = ""
         if rare:
-            rare_text = " Rare families: " + ", ".join(
-                f"{r['family']} ({r['missed']}/{r['attacks']})" for r in rare[:4]
-            ) + "."
-        ops = t.get("test_operating_points", {})
-        safe_key = next((k for k in ops if k.startswith("safety_first_")), None)
-        safe_text = ""
-        if safe_key:
-            s = ops[safe_key]
-            safe_text = (
-                f" The safety-first point ({safe_key.split('_')[-1]}) gives "
-                f"recall {s['recall'] * 100:.1f}% at precision "
-                f"{s['precision'] * 100:.1f}%."
-            )
-        recs = []
-        if worst.get("missed", 0) > 0:
-            recs.append(
-                f"Prioritize a second look at {worst['family']}: "
-                f"{worst['missed']} attacks missed."
-            )
+            rare_text = " Small-support families to review: " + ", ".join(f"{row['family']} ({row.get('missed', 0)}/{row['attacks']})" for row in rare[:3]) + "."
+        points = self.session.tuning.get("test_operating_points", {})
+        safety = next((values for key, values in points.items() if key.startswith("safety_first_")), None)
+        safety_text = ""
+        if safety:
+            safety_text = f" The safety-first point reaches {self._pct(safety.get('recall'))} recall at {self._pct(safety.get('precision'))} precision."
+        recommendation = "Review the failed-flow table and prioritize contested votes for analyst triage."
         if fpr > 0.20:
-            recs.append("The false-alarm rate is high; consider the safety-first trade-off before deployment.")
-        if not recs:
-            recs.append("The detector is behaving well on this test set; keep monitoring drift.")
+            recommendation = "False-alarm workload is high; compare the operating points before choosing a deployment threshold."
+        if worst.get("missed", 0):
+            recommendation = f"Prioritize {worst.get('family')} review: {worst.get('missed', 0)} attacks were missed. " + recommendation
+        error_count, total, rate = self._fusion_error_rate()
+        rate_text = (
+            f" Overall test-set fusion error rate: {self._pct(rate, digits=2)} "
+            f"({error_count:,} of {total:,} rows)."
+            if rate is not None
+            else ""
+        )
         return (
-            f"Fusion misses {e.get('missed_attacks', 0):,} attacks and raises "
-            f"{e.get('false_alarms', 0):,} false alarms at the tuned threshold "
-            f"({fpr * 100:.1f}% FPR).{rare_text}{safe_text} "
-            + " ".join(recs)
+            f"At threshold {self.session.threshold:.2f}, fusion misses {error.get('missed_attacks', 0):,} attacks "
+            f"and raises {error.get('false_alarms', 0):,} false alarms ({fpr * 100:.1f}% FPR)."
+            f"{rate_text}{rare_text}{safety_text} {recommendation}"
         )
 
-    # -------------------------------------------------------- explainability --
-    def page_explain(self):
-        wrap = ctk.CTkFrame(self.content, fg_color=BG)
-        wrap.pack(fill="both", expand=True)
-        if not self.session._loaded:
-            self._empty_state(
-                wrap,
-                "No model loaded",
-                "Train or load the committee before computing explanations.",
-                "Open My Data",
-                lambda: self.show_page("mydata"),
-            )
-            return
-
-        m = self.session.results
-        fus = m.get("Score Fusion (avg)", {})
-        kpis = ctk.CTkFrame(wrap, fg_color=BG)
-        kpis.pack(fill="x")
-        items = [
-            ("Encoded features", f"{len(self.session.feat_names):,}"),
-            ("Top RF feature", self._top_feature_name("rf_feature_importance.csv")),
-            ("Top permutation feature", self._top_feature_name("permutation_importance.csv")),
-            ("Top LR attack driver", self._top_lr_driver()),
-        ]
-        for i, (lab, val) in enumerate(items):
-            self.kpi(kpis, lab, str(val)).grid(
-                row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0), pady=8
-            )
-            kpis.columnconfigure(i, weight=1)
-
-        grid = ctk.CTkFrame(wrap, fg_color=BG)
-        grid.pack(fill="x", pady=(12, 0))
-        if self.session.mode == "custom":
-            keys = [
-                ("custom_importance", "Random Forest importance - my files"),
-                ("custom_perm_importance", "Permutation importance - my files"),
-                ("custom_lr_coef", "Logistic regression coefficients - my files"),
-            ]
-        else:
-            keys = [
-                ("rf_importance", "Random Forest importance (Gini)"),
-                ("perm_importance", "Permutation importance"),
-                ("lr_coef", "Logistic regression coefficients"),
-            ]
-        for i, (key, title) in enumerate(keys):
-            box, body = self.card(grid, title)
-            box.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0))
-            grid.columnconfigure(i, weight=1)
-            self._draw_chart(body, key, custom=self.session.mode == "custom")
-
-        box, body = self.card(
-            wrap,
-            "Explain one flow",
-            "permutation contribution to the fused score, averaged over the five models",
-        )
-        row = ctk.CTkFrame(body, fg_color=SURFACE)
-        row.pack(fill="x", pady=4)
-        for text, kind in [
-            ("Random attack", "attack"),
-            ("Random normal", "normal"),
-            ("Surprise me", "any"),
-        ]:
-            ctk.CTkButton(
-                row, text=text, height=34, width=140,
-                command=lambda k=kind: self._explain_pick(k),
-            ).pack(side="left", padx=4)
-        ctk.CTkLabel(row, text="row #", font=self.F_BODY_BOLD, text_color=TEXT).pack(side="left", padx=(16, 4))
-        self.explain_row_var = tk.StringVar()
-        ctk.CTkEntry(
-            row, textvariable=self.explain_row_var, width=10, font=self.F_BODY,
-            fg_color=SURFACE2, border_color=BORDER, text_color=TEXT,
-        ).pack(side="left")
-        ctk.CTkButton(row, text="Go", width=70, command=self._explain_index).pack(side="left")
-        self.explain_status = ctk.CTkLabel(
-            body, text="Pick a flow, then compute its contributions.", font=self.F_SMALL,
-            text_color=MUTED, wraplength=900, justify="left",
-        )
-        self.explain_status.pack(anchor="w", pady=(6, 0))
-        self.explain_frame = ctk.CTkScrollableFrame(
-            body, fg_color=SURFACE2, corner_radius=10, height=260
-        )
-        self.explain_frame.pack(fill="both", expand=True, pady=(8, 0))
-
-    def _top_feature_name(self, filename):
-        tables = CUSTOM_TABLES if self.session.mode == "custom" else TABLES_DIR
-        try:
-            df = pd.read_csv(tables / filename, index_col=0)
-            return str(df.iloc[0, 0]).replace("num__", "").replace("cat__", "")
-        except Exception:  # noqa: BLE001
-            return "n/a"
-
-    def _top_lr_driver(self):
-        tables = CUSTOM_TABLES if self.session.mode == "custom" else TABLES_DIR
-        try:
-            df = pd.read_csv(tables / "lr_coefficients.csv")
-            top = df.reindex(df["coef"].abs().sort_values(ascending=False).index).iloc[0]
-            return str(top["feature"]).replace("num__", "").replace("cat__", "")
-        except Exception:  # noqa: BLE001
-            return "n/a"
-
-    def _explain_pick(self, kind):
+    def _load_error_examples(self):
+        """Load actual failed rows using the active cached scores."""
         if not self.session._loaded:
             return
-        self._explain_flow(self.session.pick_index(kind, self.rng))
-
-    def _explain_index(self):
-        if not self.session._loaded:
-            return
-        try:
-            pos = int(self.explain_row_var.get().strip())
-        except ValueError:
-            self.explain_status.configure(text="enter a row number", text_color=RED)
-            return
-        if not 0 <= pos < len(self.session.test):
-            self.explain_status.configure(
-                text=f"row must be 0-{len(self.session.test) - 1}", text_color=RED
-            )
-            return
-        self._explain_flow(pos)
-
-    def _explain_flow(self, pos):
-        self._explain_token += 1
-        token = self._explain_token
-        self.explain_status.configure(
-            text="Computing permutation contributions ...", text_color=AMBER
+        self._error_examples_token += 1
+        token = self._error_examples_token
+        generation = self._session_generation
+        session = self.session
+        kind = self.error_kind.currentData()
+        self.load_error_examples_button.setEnabled(False)
+        self.open_error_flow_button.setEnabled(False)
+        self.error_examples_table.set_rows([])
+        self.error_examples_status.setText(
+            f"Scoring {len(session.test):,} active test rows and loading {kind} errors… "
+            "the first pass can take a little while; later loads reuse cached scores."
         )
+        self.error_examples_status.setStyleSheet(f"color: {AMBER};")
 
         def work():
             try:
-                feats = self.session.explain_flow(pos, n_repeats=3, background=32)
-                self._post(self._show_explain_page, feats, pos, token)
+                rows = session.error_examples(kind=kind, limit=100)
+                self._post(self._show_error_examples, rows, token, generation)
             except Exception as exc:  # noqa: BLE001
-                self._post(self._show_explain_page_error, str(exc), token)
+                self._post(self._error_examples_error, str(exc), token, generation)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _show_explain_page(self, feats, pos, token):
-        if token != self._explain_token or self.current != "explain":
+    def _show_error_examples(self, rows, token, generation):
+        """Render failed flows and retain a stable positional row mapping."""
+        if token != self._error_examples_token or generation != self._session_generation:
             return
-        if not self.explain_frame.winfo_exists():
-            return
-        for child in self.explain_frame.winfo_children():
-            child.destroy()
-        if not feats:
-            self.explain_status.configure(
-                text="No feature contributions available.", text_color=MUTED
+        table_rows = []
+        positions_by_display_row = {}
+        for row in rows:
+            positions_by_display_row[int(row["row"])] = int(row.get("position", row["row"] - 1))
+            table_rows.append([
+                TableCell(str(row["row"]), row["row"], align="right"),
+                TableCell(row["family"], row["family"]),
+                TableCell(row["actual"], row["actual"], RED if row["actual"] == "attack" else GREEN),
+                TableCell(row["fusion"], row["fusion"], RED if row["fusion"] == "attack" else GREEN),
+                TableCell(row["majority"], row["majority"], RED if row["majority"] == "attack" else GREEN),
+                TableCell(f"{row['votes']}/5", row["votes"], align="center"),
+                TableCell(f"{row['fused_score']:.3f}", row["fused_score"], align="right"),
+            ])
+        self.error_examples_table.set_rows(table_rows)
+        for visual_row in range(self.error_examples_table.rowCount()):
+            item = self.error_examples_table.item(visual_row, 0)
+            if item is None:
+                continue
+            try:
+                display_row = int(item.text().replace(",", ""))
+                position = positions_by_display_row.get(display_row, display_row - 1)
+            except (TypeError, ValueError):
+                continue
+            item.setData(Qt.UserRole, position)
+        self.error_examples_table.clearSelection()
+        self.open_error_flow_button.setEnabled(False)
+        if rows:
+            self.error_examples_table.selectRow(0)
+            self.error_examples_table.setCurrentCell(0, 0)
+            self.error_examples_status.setText(
+                f"{len(rows)} failed flows loaded · first row selected; sort or choose another row, then open it in Analyze Flow"
             )
-            return
-        row = self.session.test.iloc[pos]
-        truth = "attack" if int(row[TARGET]) == 1 else "normal"
-        ctk.CTkLabel(
-            self.explain_frame,
-            text=(
-                f"row {pos} · true label: {truth} ({row.get('attack_cat', 'Unknown')}) · "
-                f"top contributions to the fused score"
-            ),
-            font=self.F_SMALL_BOLD,
-            text_color=TEXT,
-            wraplength=900,
-            justify="left",
-        ).pack(anchor="w", pady=(0, 6))
-        top = max(f["drop"] for f in feats) or 1.0
-        for f in feats[:12]:
-            r = ctk.CTkFrame(self.explain_frame, fg_color=SURFACE2, corner_radius=8)
-            r.pack(fill="x", pady=2)
-            ctk.CTkLabel(
-                r, text=f["feature"], font=self.F_SMALL, text_color=TEXT, width=260,
-                anchor="w",
-            ).pack(side="left", padx=8)
-            prog = ctk.CTkProgressBar(
-                r, width=320, height=10, corner_radius=5,
-                progress_color=ACCENT2, fg_color=BORDER,
-            )
-            prog.pack(side="left", padx=8, pady=12)
-            prog.set(min(f["drop"] / top, 1.0))
-            ctk.CTkLabel(
-                r, text=f"-{f['drop']:.3f}", font=self.F_SMALL_BOLD,
-                text_color=AMBER, width=90, anchor="w",
-            ).pack(side="left", padx=8)
-        self.explain_status.configure(
-            text="Each bar is the drop in the fused score when that feature is shuffled.",
-            text_color=GREEN,
-        )
+        else:
+            self.error_examples_status.setText("No failed flows matched this error type.")
+        self.error_examples_status.setStyleSheet(f"color: {GREEN if rows else MUTED};")
+        self.load_error_examples_button.setEnabled(True)
 
-    def _show_explain_page_error(self, msg, token):
-        if token != self._explain_token or self.current != "explain":
+    def _error_selection_changed(self):
+        """Enable opening only when a valid failed-flow row is selected."""
+        if not hasattr(self, "error_examples_table"):
             return
-        if not self.explain_frame.winfo_exists():
+        selected = self.error_examples_table.selectionModel().selectedRows()
+        row = selected[0].row() if selected else -1
+        item = self.error_examples_table.item(row, 0) if row >= 0 else None
+        enabled = item is not None and item.data(Qt.UserRole) is not None
+        self.open_error_flow_button.setEnabled(enabled)
+
+    def _error_examples_error(self, message, token, generation):
+        """Show an error-example loading failure."""
+        if token != self._error_examples_token or generation != self._session_generation:
             return
-        self.explain_status.configure(text=f"explanation failed: {msg}", text_color=RED)
+        self.load_error_examples_button.setEnabled(True)
+        self.open_error_flow_button.setEnabled(False)
+        self.error_examples_status.setText(f"Could not load errors: {message}")
+        self.error_examples_status.setStyleSheet(f"color: {RED};")
+
+    def _open_error_flow(self):
+        """Open the selected failed flow using its stable positional index."""
+        selected = self.error_examples_table.selectionModel().selectedRows()
+        row = selected[0].row() if selected else -1
+        item = self.error_examples_table.item(row, 0) if row >= 0 else None
+        if item is None:
+            self.error_examples_status.setText("Select a failed-flow row first, then choose Open selected in Analyze Flow.")
+            self.error_examples_status.setStyleSheet(f"color: {AMBER};")
+            return
+        position = item.data(Qt.UserRole)
+        if position is None:
+            try:
+                position = int(item.text().replace(",", "")) - 1
+            except (TypeError, ValueError):
+                self.error_examples_status.setText("This row has no valid positional index; reload the failed flows.")
+                self.error_examples_status.setStyleSheet(f"color: {RED};")
+                return
+        position = int(position)
+        if not 0 <= position < len(self.session.test):
+            self.error_examples_status.setText("The selected row is outside the active test set; reload it after changing data.")
+            self.error_examples_status.setStyleSheet(f"color: {RED};")
+            return
+        self.show_page("analyze")
+        self.flow_spin.setValue(position + 1)
+        self._show_flow(position)
+
+    # -------------------------------------------------------- explainability --
+    def page_explain(self):
+        """Build global and per-flow explainability views."""
+        wrap, layout = self._page_wrap()
+        if not self.session._loaded:
+            self._page_empty(
+                layout,
+                "No model loaded",
+                "Train or load the committee before computing explanations.",
+                "Open My CSVs",
+                lambda: self.show_page("mydata"),
+            )
+            return
+        items = [
+            ("Encoded features", self._num(len(self.session.feat_names or [])), "active preprocessor", ACCENT),
+            ("Top RF feature", self._top_feature("rf"), "Random Forest importance", GREEN),
+            ("Top permutation", self._top_feature("permutation"), "computed on demand", ACCENT_2),
+            ("Top LR driver", self._top_feature("lr"), "signed logistic coefficient", AMBER),
+        ]
+        layout.addWidget(self._kpi_grid(items))
+        grid = QWidget()
+        grid_layout = QGridLayout(grid)
+        grid_layout.setContentsMargins(0, 0, 0, 0)
+        grid_layout.setSpacing(12)
+        for index, (key, title) in enumerate((("rf_importance", "Random Forest importance"), ("permutation_importance", "Permutation importance"), ("lr_coefficients", "Logistic regression coefficients"))):
+            chart_card, chart_body = card(grid, title, "active fitted model / active test rows")
+            self._draw_chart(chart_body, key, height=290)
+            grid_layout.addWidget(chart_card, 0, index)
+            grid_layout.setColumnStretch(index, 1)
+        layout.addWidget(grid)
+
+        flow_card, flow_body = card(wrap, "Explain one flow", "local permutation contributions · ground truth shown on selection")
+        flow_body.addWidget(
+            label(
+                "Random row is uniform over the test CSV and does not use the label. "
+                "The selected row’s true label and exact committee outcome are shown before explanation.",
+                10,
+                MUTED,
+                wrap=True,
+            )
+        )
+        controls = QWidget()
+        controls_layout = QHBoxLayout(controls)
+        controls_layout.setContentsMargins(0, 0, 0, 0)
+        controls_layout.addWidget(button("Random row", self._explain_pick, secondary=True))
+        controls_layout.addWidget(label(f"Row (1–{len(self.session.test):,})", 11, TEXT, True))
+        initial_position = self._explain_selected_position
+        if initial_position is None and self._last_flow:
+            initial_position = self._last_flow[0]
+        initial_position = initial_position or 0
+        self.explain_row_spin = QSpinBox()
+        self.explain_row_spin.setRange(1, len(self.session.test))
+        self.explain_row_spin.setValue(initial_position + 1)
+        self.explain_row_spin.setMinimumWidth(110)
+        self.explain_row_spin.setToolTip(f"Enter a one-based test row from 1 to {len(self.session.test)}")
+        controls_layout.addWidget(self.explain_row_spin)
+        self.explain_page_explain_button = button("Explain selected flow", self._explain_index, primary=True)
+        controls_layout.addWidget(self.explain_page_explain_button)
+        controls_layout.addWidget(button("Open in Analyze Flow", self._open_explain_flow, secondary=True))
+        controls_layout.addStretch(1)
+        flow_body.addWidget(controls)
+        self.explain_ground_truth = label("Select a row to see ground truth and both committee outcomes.", 10, MUTED, wrap=True)
+        flow_body.addWidget(self.explain_ground_truth)
+        self.explain_page_status = label("Choose a flow and click Explain selected flow.", 10, MUTED, wrap=True)
+        flow_body.addWidget(self.explain_page_status)
+        self.explain_page_container = QWidget()
+        self.explain_page_layout = QVBoxLayout(self.explain_page_container)
+        self.explain_page_layout.setContentsMargins(0, 0, 0, 0)
+        flow_body.addWidget(self.explain_page_container)
+        self.explain_row_spin.valueChanged.connect(self._explain_row_changed)
+        layout.addWidget(flow_card)
+        self._select_explain_row(initial_position)
+
+    def _top_feature(self, kind):
+        """Return a readable top feature without forcing heavy computation."""
+        if kind == "permutation" and not (
+            self.session.importance.get("permutation") is not None
+            or self.session._permutation is not None
+        ):
+            return "On demand"
+        try:
+            series = gui_charts._feature_series(self.session, kind)
+            if series is None:
+                return "On demand"
+            if kind == "lr" and isinstance(series, pd.DataFrame):
+                row = series.reindex(series["coef"].abs().sort_values(ascending=False).index).iloc[0]
+                return str(row["feature"]).replace("num__", "").replace("cat__", "")
+            if len(series):
+                return str(series.index[0]).replace("num__", "").replace("cat__", "")
+        except Exception:  # noqa: BLE001
+            return "On demand"
+        return "On demand"
+
+    def _explain_pick(self):
+        """Select a uniform random row without running a heavy explanation."""
+        position = int(self.rng.randint(len(self.session.test)))
+        self.explain_row_spin.blockSignals(True)
+        self.explain_row_spin.setValue(position + 1)
+        self.explain_row_spin.blockSignals(False)
+        self._select_explain_row(position)
+
+    def _explain_row_changed(self, value):
+        """Keep ground truth synchronized with the row spin box."""
+        self._select_explain_row(value - 1)
+
+    def _select_explain_row(self, position):
+        """Select a row and immediately show its truth and exact outcomes."""
+        self._explain_page_token += 1
+        self._explain_selected_position = position
+        _clear_layout(self.explain_page_layout)
+        self.explain_page_explain_button.setEnabled(True)
+        try:
+            result = self.session.classify(position)
+        except Exception as exc:  # noqa: BLE001
+            self.explain_ground_truth.setText(f"Could not select row {position + 1}: {exc}")
+            self.explain_ground_truth.setStyleSheet(f"color: {RED};")
+            self.explain_page_status.setText("Choose a valid test row.")
+            self.explain_page_status.setStyleSheet(f"color: {RED};")
+            return
+        truth, majority, fusion, color = self._truth_details(result)
+        family = result.get("family") or "Unknown"
+        self.explain_ground_truth.setText(
+            f"Row {position + 1} · Ground truth: {truth.upper()} · family: {family}\n"
+            f"Majority: {majority} · Fusion: {fusion}"
+        )
+        self.explain_ground_truth.setStyleSheet(f"color: {color};")
+        self.explain_page_status.setText("Row selected. Click Explain selected flow to compute local feature contributions.")
+        self.explain_page_status.setStyleSheet(f"color: {MUTED};")
+
+    def _open_explain_flow(self):
+        """Transfer the selected explainability row to Analyze Flow."""
+        position = self.explain_row_spin.value() - 1
+        self.show_page("analyze")
+        self.flow_spin.setValue(position + 1)
+        self._show_flow(position)
+
+    def _explain_index(self):
+        """Explain the selected flow row after showing its ground truth."""
+        position = self.explain_row_spin.value() - 1
+        self._select_explain_row(position)
+        self._explain_flow(position)
+
+    def _explain_flow(self, position):
+        """Start an on-demand local explanation on the explainability page."""
+        if not 0 <= int(position) < len(self.session.test):
+            return
+        session = self.session
+        generation = self._session_generation
+        self._explain_page_token += 1
+        token = self._explain_page_token
+        self.explain_page_explain_button.setEnabled(False)
+        self.explain_page_status.setText("Computing permutation contributions…")
+        self.explain_page_status.setStyleSheet(f"color: {AMBER};")
+        _clear_layout(self.explain_page_layout)
+
+        def work():
+            try:
+                features = session.explain_flow(position, n_repeats=3, background=32)
+                self._post(self._show_explain_page, features, position, token, generation)
+            except Exception as exc:  # noqa: BLE001
+                self._post(self._show_explain_page_error, str(exc), token, generation)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_explain_page(self, features, position, token, generation):
+        """Render local explanations on the explainability page."""
+        if (
+            token != self._explain_page_token
+            or generation != self._session_generation
+            or position != self._explain_selected_position
+        ):
+            return
+        self.explain_page_explain_button.setEnabled(True)
+        _clear_layout(self.explain_page_layout)
+        if not features:
+            self.explain_page_status.setText("No feature contributions are available.")
+            return
+        row = self.session.test.iloc[position]
+        truth = "attack" if int(row[TARGET]) == 1 else "normal"
+        self.explain_page_layout.addWidget(label(f"Row {position + 1} · true label: {truth} ({row.get('attack_cat', 'Unknown')}) · baseline {features[0]['baseline']:.3f}", 10, TEXT, wrap=True))
+        scale = max((abs(item["drop"]) for item in features), default=1.0) or 1.0
+        for item in features[:10]:
+            feature_row = QWidget()
+            feature_layout = QHBoxLayout(feature_row)
+            feature_layout.setContentsMargins(0, 0, 0, 0)
+            feature_layout.addWidget(label(item["feature"], 10, TEXT, True))
+            bar = progress()
+            bar.setValue(int(min(abs(item["drop"]) / scale, 1.0) * 1000))
+            feature_layout.addWidget(bar, 1)
+            feature_layout.addWidget(label(f"{item['drop']:+.3f}", 10, ACCENT if item["drop"] >= 0 else AMBER, True))
+            self.explain_page_layout.addWidget(feature_row)
+        self.explain_page_status.setText("Approximate local permutation evidence; use it to guide review, not as a causal proof.")
+        self.explain_page_status.setStyleSheet(f"color: {GREEN};")
+
+    def _show_explain_page_error(self, message, token, generation):
+        """Show an explainability-page failure."""
+        if token != self._explain_page_token or generation != self._session_generation:
+            return
+        self.explain_page_explain_button.setEnabled(True)
+        self.explain_page_status.setText(f"Explanation failed: {message}")
+        self.explain_page_status.setStyleSheet(f"color: {RED};")
 
     # -------------------------------------------------------- run pipeline --
     def page_pipeline(self):
-        wrap = ctk.CTkFrame(self.content, fg_color=BG)
-        wrap.pack(fill="both", expand=True)
-        box, body = self.card(
-            wrap,
-            "Run the experiment in the app",
-            "pipeline.py runs in a worker thread; progress, stages and logs appear here",
-        )
-        self.include_mc = ctk.CTkCheckBox(
-            body,
-            text="Include the 10-class multiclass extension (slow)",
-            font=self.F_BODY,
-            text_color=TEXT,
-            fg_color=SURFACE2,
-            hover_color=SURFACE,
-            border_color=BORDER,
-            checkmark_color=ACCENT,
-        )
-        self.include_mc.pack(anchor="w", pady=(0, 8))
-        btn_row = ctk.CTkFrame(body, fg_color="transparent")
-        btn_row.pack(fill="x")
-        self.run_btn = ctk.CTkButton(
-            btn_row, text="Run pipeline", font=self.F_BODY_BOLD, height=42,
-            command=self._start_pipeline,
-        )
-        self.run_btn.pack(side="left", fill="x", expand=True, padx=(0, 6))
-        self.open_results_btn = ctk.CTkButton(
-            btn_row, text="Open results folder", font=self.F_BODY, height=42,
-            fg_color=SURFACE2, hover_color="#22314c",
-            command=lambda: self._open_path(RESULTS),
-        )
-        self.open_results_btn.pack(side="right", padx=(6, 0))
-        self.progress = ctk.CTkProgressBar(body, height=12, corner_radius=6)
-        self.progress.pack(fill="x", pady=(10, 2))
-        self.progress.set(0)
-        self.pipeline_status = ctk.CTkLabel(
-            body, text="Idle", font=self.F_SMALL, text_color=MUTED
-        )
-        self.pipeline_status.pack(anchor="w")
-        self.pipeline_log = ctk.CTkTextbox(
-            body, height=220, font=self.F_MONO, fg_color="#0a0f18", text_color="#9fb3c8",
-            border_width=0,
-        )
-        self.pipeline_log.pack(fill="x", pady=8)
+        """Build a visual tracker with results retained across navigation."""
+        wrap, layout = self._page_wrap()
+        frame, body = card(wrap, "Official experiment pipeline", "background worker · persistent results · optional technical log")
+        body.addWidget(label("Trains Logistic Regression, k-NN, Linear SVM, Decision Tree and Random Forest; computes 3/5 majority voting, mean-score fusion, validation threshold tuning and explainability.", 11, TEXT, wrap=True))
+        self.include_mc = QCheckBox("Include optional 10-class multiclass extension (slower)")
+        self.include_mc.setChecked(self._pipeline_state["include_mc"])
+        self.include_mc.toggled.connect(self._pipeline_include_changed)
+        body.addWidget(self.include_mc)
+        actions = QWidget()
+        actions_layout = QHBoxLayout(actions)
+        actions_layout.setContentsMargins(0, 0, 0, 0)
+        self.run_pipeline_button = button("Run official pipeline", self._start_pipeline, primary=True)
+        actions_layout.addWidget(self.run_pipeline_button)
+        self.clear_pipeline_button = button("Clear displayed run result", self._clear_pipeline_result, secondary=True)
+        self.clear_pipeline_button.setToolTip("Clear this page's summary and log only; saved files and the active session are not changed.")
+        actions_layout.addWidget(self.clear_pipeline_button)
+        actions_layout.addWidget(button("Choose my CSVs instead", lambda: self.show_page("mydata"), secondary=True))
+        actions_layout.addWidget(button("Open results folder", lambda: self._open_path(RESULTS), secondary=True))
+        actions_layout.addStretch(1)
+        body.addWidget(actions)
+        self.pipeline_progress = progress()
+        self.pipeline_progress.setTextVisible(True)
+        body.addWidget(self.pipeline_progress)
+        self.pipeline_status = label(self._pipeline_state["status"], 11, self._pipeline_state["color"], wrap=True)
+        body.addWidget(self.pipeline_status)
+        body.addWidget(label("Run output — pipeline metrics and saved-artifact messages", 10, TEXT, True))
+        self.pipeline_log_toggle = QToolButton()
+        self.pipeline_log_toggle.setText("Hide run output")
+        self.pipeline_log_toggle.setCheckable(True)
+        self.pipeline_log_toggle.setChecked(self._pipeline_state["log_visible"])
+        self.pipeline_log_toggle.toggled.connect(self._set_pipeline_log_visible)
+        body.addWidget(self.pipeline_log_toggle)
+        self.pipeline_log = QPlainTextEdit()
+        self.pipeline_log.setReadOnly(True)
+        self.pipeline_log.setMaximumHeight(220)
+        self.pipeline_log.setPlainText("\n".join(self._pipeline_log_lines))
+        self.pipeline_log.setVisible(self._pipeline_state["log_visible"])
+        body.addWidget(self.pipeline_log)
+        layout.addWidget(frame)
 
-        stages = ctk.CTkFrame(body, fg_color=SURFACE2, corner_radius=10)
-        stages.pack(fill="x", pady=(8, 0))
-        self.stage_labels = {}
-        for i, (key, label) in enumerate(STAGES):
-            row = ctk.CTkFrame(stages, fg_color=SURFACE2)
-            row.pack(fill="x", pady=1)
-            ctk.CTkLabel(row, text=label, font=self.F_SMALL, text_color=MUTED, width=340,
-                         anchor="w").pack(side="left", padx=10)
-            status = ctk.CTkLabel(
-                row, text="pending", font=self.F_SMALL_BOLD, text_color=MUTED, anchor="e"
-            )
-            status.pack(side="right", padx=10)
-            self.stage_labels[key] = status
+        stages_card, stages_body = card(wrap, "Experiment stages", "status updates are retained while you visit other pages")
+        stage_host = QWidget()
+        stage_grid = QGridLayout(stage_host)
+        stage_grid.setContentsMargins(0, 0, 0, 0)
+        stage_grid.setSpacing(7)
+        self.pipeline_stage_labels = {}
+        for index, (key, title) in enumerate(STAGES):
+            stage = QFrame(stage_host)
+            stage.setObjectName("Inset")
+            stage_layout = QHBoxLayout(stage)
+            stage_layout.setContentsMargins(9, 6, 9, 6)
+            stage_layout.addWidget(label(f"{index + 1:02d}", 10, ACCENT, True))
+            stage_layout.addWidget(label(title, 10, TEXT, True), 1)
+            status = label("Pending", 9, MUTED, True)
+            stage_layout.addWidget(status)
+            self.pipeline_stage_labels[key] = status
+            stage_grid.addWidget(stage, index // 2, index % 2)
+        stage_grid.setColumnStretch(0, 1)
+        stage_grid.setColumnStretch(1, 1)
+        stages_body.addWidget(stage_host)
+        layout.addWidget(stages_card)
+        self.pipeline_summary = QWidget()
+        self.pipeline_summary_layout = QVBoxLayout(self.pipeline_summary)
+        self.pipeline_summary_layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.pipeline_summary)
+        self._render_pipeline_state()
 
-        self.pipeline_summary = ctk.CTkFrame(wrap, fg_color=BG)
-        self.pipeline_summary.pack(fill="x", pady=(12, 0))
+    def _pipeline_include_changed(self, checked):
+        """Remember the option for the next pipeline run."""
+        self._pipeline_state["include_mc"] = bool(checked)
 
-    def _append_pipeline_log(self, text):
-        if not self.pipeline_log.winfo_exists():
+    def _set_pipeline_log_visible(self, visible):
+        """Retain the pipeline log visibility preference."""
+        self._pipeline_state["log_visible"] = bool(visible)
+        if not hasattr(self, "pipeline_log"):
             return
-        self.pipeline_log.configure(state="normal")
-        self.pipeline_log.insert("end", text + "\n")
-        self.pipeline_log.see("end")
-        self.pipeline_log.configure(state="disabled")
+        self.pipeline_log_toggle.setText("Hide run output" if visible else "Show run output")
+        self.pipeline_log.setVisible(bool(visible))
+
+    def _render_pipeline_state(self):
+        """Render retained pipeline status, stages, output and summary."""
+        if not hasattr(self, "pipeline_status"):
+            return
+        state = self._pipeline_state
+        busy = state["running"] or self._busy
+        self.run_pipeline_button.setEnabled(not busy)
+        self.clear_pipeline_button.setEnabled(not busy)
+        self.include_mc.setEnabled(not busy)
+        self.include_mc.blockSignals(True)
+        self.include_mc.setChecked(state["include_mc"])
+        self.include_mc.blockSignals(False)
+        self.pipeline_progress.setValue(int(state["progress"]))
+        self.pipeline_progress.setTextVisible(True)
+        self.pipeline_progress.setFormat("%p%")
+        self.pipeline_status.setText(state["status"])
+        self.pipeline_status.setStyleSheet(f"color: {state['color']};")
+        for key, widget in self.pipeline_stage_labels.items():
+            status = state["stages"].get(key, "Pending")
+            widget.setText(status)
+            if status == "Done":
+                color = GREEN
+            elif status == "Running":
+                color = AMBER
+            elif status == "Skipped":
+                color = ACCENT_2
+            elif status == "Failed":
+                color = RED
+            else:
+                color = MUTED
+            widget.setStyleSheet(f"color: {color};")
+        visible = bool(state["log_visible"])
+        self.pipeline_log_toggle.blockSignals(True)
+        self.pipeline_log_toggle.setChecked(visible)
+        self.pipeline_log_toggle.blockSignals(False)
+        self.pipeline_log_toggle.setText("Hide run output" if visible else "Show run output")
+        self.pipeline_log.setVisible(visible)
+        self.pipeline_log.setPlainText("\n".join(self._pipeline_log_lines))
+        _clear_layout(self.pipeline_summary_layout)
+        if state["summary"] is None:
+            return
+        self.pipeline_summary_layout.addWidget(label("Last official pipeline run — headline results", 14, TEXT, True))
+        columns = 5 if len(state["summary"]) > 4 else 4
+        self.pipeline_summary_layout.addWidget(self._kpi_grid(state["summary"], columns=columns))
+        actions = QWidget()
+        actions_layout = QHBoxLayout(actions)
+        actions_layout.setContentsMargins(0, 0, 0, 0)
+        actions_layout.addWidget(button("Open dashboard", lambda: self.show_page("dashboard"), primary=True))
+        actions_layout.addWidget(button("Open error analysis", lambda: self.show_page("errors"), secondary=True))
+        self.pipeline_summary_layout.addWidget(actions)
+
+    def _append_pipeline_log(self, text, token=None):
+        """Append technical output while retaining it across page visits."""
+        if token is not None and token != self._job_token:
+            return
+        if not text or not text.strip():
+            return
+        line = text.rstrip()
+        self._pipeline_log_lines.append(line)
+        if self.current == "pipeline" and hasattr(self, "pipeline_log"):
+            self._append_text(self.pipeline_log, line)
 
     def _start_pipeline(self):
+        """Start the official pipeline in a worker with visual progress."""
         if self._busy:
             return
+        include_multiclass = self.include_mc.isChecked()
         self._busy = True
-        self.run_btn.configure(state="disabled")
-        self.progress.set(0)
-        self.pipeline_status.configure(text="Starting ...", text_color=ACCENT)
-        for key, status in self.stage_labels.items():
-            status.configure(text="pending", text_color=MUTED)
-        self._append_pipeline_log("\n=== pipeline run ===")
-        self._q = queue.Queue()
+        self._job_token += 1
+        token = self._job_token
+        session = Session()
+        self._pipeline_log_lines = ["=== official pipeline run ==="]
+        self._pipeline_state.update(
+            status="Starting official pipeline…",
+            color=ACCENT,
+            progress=0,
+            running=True,
+            summary=None,
+            stages={key: "Pending" for key, _title in STAGES},
+            include_mc=include_multiclass,
+        )
+        self._render_pipeline_state()
+        self._status("Pipeline running", AMBER)
 
-        class _QueueWriter:
-            def __init__(self, q):
-                self.q = q
+        class QueueWriter:
+            def __init__(self, app):
+                self.app = app
 
-            def write(self, s):
-                if s:
-                    self.q.put(("log", s))
+            def write(self, text):
+                if text and text.strip():
+                    self.app._post(self.app._append_pipeline_log, text, token)
 
             def flush(self):
                 pass
 
-        def worker():
-            def prog(key, label, detail):
-                self._q.put(("prog", key, label, detail))
+        def work():
+            def stage(key, name, detail):
+                self._post(self._pipeline_stage, token, key, name, detail)
 
             try:
-                with contextlib.redirect_stdout(_QueueWriter(self._q)):
-                    pipeline.main(
-                        progress=prog,
-                        include_multiclass=bool(self.include_mc.get()),
-                    )
-                self._q.put(("done", None))
+                with contextlib.redirect_stdout(QueueWriter(self)):
+                    pipeline.main(progress=stage, include_multiclass=include_multiclass)
+                try:
+                    session.load_project()
+                    load_error = None
+                except Exception as exc:  # noqa: BLE001
+                    load_error = str(exc)
+                self._post(self._finish_pipeline, token, load_error, session)
             except Exception as exc:  # noqa: BLE001
-                import traceback
-                tb = traceback.format_exc()
-                self._q.put(("error", f"{exc}\n\n{tb}"))
+                self._post(self._fail_pipeline, token, f"{exc}\n{traceback.format_exc()}")
 
-        threading.Thread(target=worker, daemon=True).start()
-        self._poll_pipeline()
+        threading.Thread(target=work, daemon=True).start()
 
-    def _poll_pipeline(self):
-        try:
-            while True:
-                msg = self._q.get_nowait()
-                if msg[0] == "log":
-                    self._append_pipeline_log(msg[1].rstrip())
-                elif msg[0] == "prog":
-                    _, key, label, detail = msg
-                    self.pipeline_status.configure(
-                        text=f"{label} - {detail}", text_color=ACCENT
-                    )
-                    self.progress.set(_STAGE_FRACTION.get(key, 0.05))
-                    if key in self.stage_labels:
-                        self.stage_labels[key].configure(text="running", text_color=AMBER)
-                elif msg[0] == "done":
-                    self._finish_pipeline()
-                    return
-                elif msg[0] == "error":
-                    self._fail_pipeline(msg[1])
-                    return
-        except queue.Empty:
-            pass
-        except Exception:  # noqa: BLE001 - keep the poller alive
-            pass
-        finally:
-            if self._busy:
-                self.after(120, self._poll_pipeline)
-
-    def _finish_pipeline(self):
-        self._busy = False
-        self.run_btn.configure(state="normal")
-        self.progress.set(1)
-        self.pipeline_status.configure(text="Complete", text_color=GREEN)
-        self._append_pipeline_log("=== complete ===")
-        for key, status in self.stage_labels.items():
-            status.configure(text="done", text_color=GREEN)
-        try:
-            self.session.load_project()
-            self._update_source_card()
-        except Exception:  # noqa: BLE001
-            pass
-        for child in self.pipeline_summary.winfo_children():
-            child.destroy()
-        m = self.session.results.get("Score Fusion (avg)", {})
-        t = self.session.tuning
-        thr = t.get("recommended_threshold", 0.55)
-        op = t.get("test_operating_points", {}).get(f"tuned_f1_{thr:.2f}", m)
-        ctk.CTkLabel(
-            self.pipeline_summary,
-            text="Run complete - headline results",
-            font=self.F_H1,
-            text_color=TEXT,
-        ).pack(anchor="w", pady=(0, 6))
-        kpis = ctk.CTkFrame(self.pipeline_summary, fg_color=BG)
-        kpis.pack(fill="x")
-        for i, (lab, val, sub) in enumerate(
-            [
-                ("Fusion F1", f"{op.get('f1', 0) * 100:.1f}%", f"threshold {thr:.2f}"),
-                ("Recall", f"{op.get('recall', 0) * 100:.1f}%", "attacks caught"),
-                ("Precision", f"{op.get('precision', 0) * 100:.1f}%", "alerts that are real"),
-                ("False alarms", self._num(op.get("FP", 0)), "normal flagged attack"),
-            ]
-        ):
-            self.kpi(kpis, lab, val, sub).grid(
-                row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0)
+    def _pipeline_stage(self, token, key, name, detail):
+        """Update retained pipeline state even when another page is visible."""
+        if token != self._job_token:
+            return
+        state = self._pipeline_state
+        state["progress"] = int(STAGE_FRACTION.get(key, 0.05) * 1000)
+        state["status"] = f"{name} — {detail}"
+        state["color"] = ACCENT
+        keys = [stage_key for stage_key, _ in STAGES]
+        if key in keys:
+            index = keys.index(key)
+            for previous in keys[:index]:
+                if state["stages"].get(previous) != "Skipped":
+                    state["stages"][previous] = "Done"
+            skipped = key == "multiclass" and (
+                not state["include_mc"] or str(detail).strip().lower() == "skipped"
             )
-            kpis.columnconfigure(i, weight=1)
-        actions = ctk.CTkFrame(self.pipeline_summary, fg_color=BG)
-        actions.pack(fill="x", pady=8)
-        ctk.CTkButton(
-            actions, text="Open dashboard", command=lambda: self.show_page("dashboard")
-        ).pack(side="left", padx=4)
-        ctk.CTkButton(
-            actions, text="Open results folder", fg_color=SURFACE2,
-            hover_color="#22314c", command=lambda: self._open_path(RESULTS),
-        ).pack(side="left", padx=4)
-        self._status("Pipeline complete - results refreshed")
+            state["stages"][key] = "Skipped" if skipped else "Running"
+        self._append_pipeline_log(f"[{key}] {name}: {detail}", token)
+        if self.current == "pipeline" and hasattr(self, "pipeline_status"):
+            self._render_pipeline_state()
 
-    def _fail_pipeline(self, msg):
+    def _finish_pipeline(self, token, load_error=None, pipeline_session=None):
+        """Finish the pipeline and retain refreshed headline results."""
+        if token != self._job_token:
+            return
+        if not load_error and pipeline_session is not None:
+            self.session = pipeline_session
         self._busy = False
-        self.run_btn.configure(state="normal")
-        self.pipeline_status.configure(text="Failed", text_color=RED)
-        self._append_pipeline_log(f"ERROR: {msg}")
-        messagebox.showerror("Pipeline failed", msg)
+        self._append_pipeline_log("=== pipeline complete ===", token)
+        state = self._pipeline_state
+        state.update(progress=1000, running=False)
+        for key, _title in STAGES:
+            if not (key == "multiclass" and not state["include_mc"]):
+                state["stages"][key] = "Done"
+            elif state["stages"].get(key) != "Done":
+                state["stages"][key] = "Skipped"
+        if load_error:
+            state.update(
+                status=f"Pipeline complete, but refreshing the active session failed: {load_error}",
+                color=AMBER,
+                summary=None,
+            )
+            self._update_source_card()
+            self._status("Pipeline complete", AMBER)
+            if self.current == "pipeline" and hasattr(self, "pipeline_status"):
+                self._render_pipeline_state()
+            return
+        operating = self._operating()
+        error_count, total, rate = self._fusion_error_rate()
+        items = [
+            ("Fusion F1", self._pct(operating.get("f1")), f"threshold {self.session.threshold:.2f}", GREEN),
+            ("Recall", self._pct(operating.get("recall")), "attacks caught", ACCENT),
+            ("Precision", self._pct(operating.get("precision")), "alerts that are real", ACCENT_2),
+            ("False alarms", self._num(operating.get("FP")), "normal flows flagged", AMBER),
+            ("Test error rate", self._pct(rate, digits=2), f"{error_count:,} of {total:,} rows", RED),
+        ]
+        state.update(
+            status="Complete — official results reloaded into the active session.",
+            color=GREEN,
+            summary=items,
+        )
+        self._update_source_card()
+        self._status("Pipeline complete", GREEN)
+        self._session_changed()
+        if self.current == "pipeline" and hasattr(self, "pipeline_status"):
+            self._render_pipeline_state()
+
+    def _fail_pipeline(self, token, message):
+        """Report a pipeline failure and retain the failure output."""
+        if token != self._job_token:
+            return
+        self._busy = False
+        self._pipeline_state.update(
+            status="Pipeline failed — see the run output for details.",
+            color=RED,
+            running=False,
+            summary=None,
+        )
+        for key, status in self._pipeline_state["stages"].items():
+            if status == "Running":
+                self._pipeline_state["stages"][key] = "Failed"
+        self._append_pipeline_log(message, token)
+        self._status("Pipeline failed", RED)
+        if self.current == "pipeline" and hasattr(self, "pipeline_status"):
+            self._render_pipeline_state()
+            QMessageBox.warning(self, "Pipeline failed", str(message).split("\n")[0])
+
+    def _clear_pipeline_result(self):
+        """Clear only the displayed run result, never saved project artifacts."""
+        if self._pipeline_state["running"] or self._busy:
+            return
+        self._pipeline_log_lines = [
+            "Displayed run result cleared; saved files and the active session were not changed."
+        ]
+        self._pipeline_state.update(
+            status="Idle — displayed run result cleared; saved files remain in results/.",
+            color=MUTED,
+            progress=0,
+            running=False,
+            summary=None,
+            stages={key: "Pending" for key, _title in STAGES},
+        )
+        self._status("Ready" if self.session._loaded else "Idle", GREEN if self.session._loaded else MUTED)
+        if self.current == "pipeline" and hasattr(self, "pipeline_status"):
+            self._render_pipeline_state()
 
 
 def main():
-    app = App()
-    app.mainloop()
+    """Launch the Qt desktop application."""
+    application = QApplication(sys.argv)
+    application.setStyle("Fusion")
+    application.setFont(font(11))
+    application.setStyleSheet(APP_STYLESHEET)
+    window = App()
+    window.show()
+    sys.exit(application.exec())
 
 
 if __name__ == "__main__":

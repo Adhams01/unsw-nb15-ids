@@ -6,7 +6,7 @@ REM ============================================================
 title UNSW-NB15 IDS - Team Masters
 cd /d "%~dp0"
 set LOKY_MAX_CPU_COUNT=4
-set PYTHONWARNINGS=ignore
+REM Keep Python warnings visible so data or model problems are not hidden.
 
 :menu
 cls
@@ -50,6 +50,11 @@ goto menu
 
 :gui
 python src\gui.py
+if errorlevel 1 (
+    echo.
+    echo [!] The desktop app could not start. Check the Python dependencies.
+    pause
+)
 goto menu
 
 :full
@@ -84,6 +89,10 @@ goto menu
 :errors
 echo.
 python src\errors.py
+if errorlevel 1 (
+    echo.
+    echo [!] Error analysis failed - run the full experiment first ^(option 2^).
+)
 echo.
 pause
 goto menu
@@ -91,6 +100,10 @@ goto menu
 :figs
 echo.
 python src\make_report_figures.py
+if errorlevel 1 (
+    echo.
+    echo [!] Report figures failed - run the full experiment first ^(option 2^).
+)
 echo.
 pause
 goto menu
@@ -110,5 +123,4 @@ goto menu
 echo.
 echo    Good luck with the viva - Team Masters.
 echo.
-timeout /t 2 >nul
-exit
+exit /b 0

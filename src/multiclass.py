@@ -21,6 +21,25 @@ from models import build_models, class_scores
 from train import fit_model
 
 
+def _align_class_scores(model, X, classes):
+    """Align a model's probability columns to the complete training class list.
+
+    A k-NN model fitted on a subsample can lack a rare class. Its probability
+    columns then describe only ``model.classes_``; assigning those columns to
+    their actual labels prevents a shifted fusion matrix.
+    """
+    raw = np.asarray(class_scores(model, X), dtype=float)
+    model_classes = list(getattr(model, "classes_", []))
+    if raw.ndim != 2 or raw.shape[1] != len(model_classes):
+        raise ValueError(f"Class score shape does not match classes for {model}")
+    if not set(model_classes) <= set(classes):
+        raise ValueError("Model predicted a class absent from the training class list")
+    aligned = np.zeros((raw.shape[0], len(classes)), dtype=float)
+    for source_index, label in enumerate(model_classes):
+        aligned[:, classes.index(label)] = raw[:, source_index]
+    return aligned
+
+
 def run_multiclass(Xtr, train, test, Xte):
     """Train and evaluate all models on attack_cat.
 
@@ -44,9 +63,24 @@ def run_multiclass(Xtr, train, test, Xte):
     per_class : dict[str, dict]
         classification_report output for fusion and best single model.
     """
+    if Xtr.shape[0] != len(train) or Xte.shape[0] != len(test):
+        raise ValueError(
+            "Multiclass matrices and raw frames must have equal row counts"
+        )
+    if MULTICLASS_TARGET not in train or MULTICLASS_TARGET not in test:
+        raise ValueError(f"Both frames need a '{MULTICLASS_TARGET}' column")
+    if train[MULTICLASS_TARGET].isna().any() or test[MULTICLASS_TARGET].isna().any():
+        raise ValueError("Multiclass labels cannot contain missing values")
     y_train_mc = train[MULTICLASS_TARGET].astype(str).str.strip()
     y_test_mc = test[MULTICLASS_TARGET].astype(str).str.strip()
+    if y_train_mc.empty or y_test_mc.empty:
+        raise ValueError("Multiclass labels must be present in both splits")
     classes = sorted(y_train_mc.unique())
+    unseen = set(y_test_mc.unique()) - set(classes)
+    if unseen:
+        raise ValueError(
+            f"Test contains classes absent from training: {sorted(unseen)}"
+        )
     print(f"{len(classes)} classes: {classes}")
 
     mc_models = build_models()
@@ -56,10 +90,12 @@ def run_multiclass(Xtr, train, test, Xte):
 
         t0 = time.time()
         fit_model(model, name, Xtr, y_train_mc)
-        s = class_scores(model, Xte)
-        p = model.predict(Xte)
+        s = _align_class_scores(model, Xte, classes)
+        p = np.asarray(model.predict(Xte))
+        if not set(p) <= set(classes):
+            raise ValueError(f"{name} predicted a class absent from training")
         mc_scores[name], mc_preds[name] = s, p
-        r = multiclass_metrics(y_test_mc, p)
+        r = multiclass_metrics(y_test_mc, p, labels=classes)
         r["train_seconds"] = round(time.time() - t0, 1)
         mc_results[name] = r
         print(
@@ -79,7 +115,7 @@ def run_multiclass(Xtr, train, test, Xte):
     # settle a tie deterministically
     mc_vote_pred = classes_arr[(counts + 1e-3 * mc_fused_scores).argmax(axis=1)]
     mc_results["Majority Voting (3/5)"] = {
-        **multiclass_metrics(y_test_mc, mc_vote_pred),
+        **multiclass_metrics(y_test_mc, mc_vote_pred, labels=classes),
         "train_seconds": 0,
     }
     print(
@@ -90,7 +126,7 @@ def run_multiclass(Xtr, train, test, Xte):
     # --- score fusion: average class-probability matrix, argmax
     mc_fused_pred = classes_arr[mc_fused_scores.argmax(axis=1)]
     mc_results["Score Fusion (avg)"] = {
-        **multiclass_metrics(y_test_mc, mc_fused_pred),
+        **multiclass_metrics(y_test_mc, mc_fused_pred, labels=classes),
         "train_seconds": 0,
     }
     r = mc_results["Score Fusion (avg)"]
@@ -104,7 +140,9 @@ def run_multiclass(Xtr, train, test, Xte):
         ("Score Fusion (avg)", mc_fused_pred),
         (best_single, mc_preds[best_single]),
     ]:
-        rep = classification_report(y_test_mc, pred, output_dict=True, zero_division=0)
+        rep = classification_report(
+            y_test_mc, pred, labels=classes, output_dict=True, zero_division=0
+        )
         per_class[label] = rep
         rows = [
             {

@@ -37,7 +37,7 @@ def compute_error_analysis(y, scores, threshold, family):
     ----------
     y : array-like
         True binary labels (1 = attack).
-    scores : array-like, shape (n_samples, 5)
+    scores : array-like, shape (n_samples, n_models)
         Per-model attack scores; columns must match the committee order.
     threshold : float
         Fusion threshold (mean attack score).
@@ -51,13 +51,30 @@ def compute_error_analysis(y, scores, threshold, family):
     by_family : pandas.DataFrame
         Per-family support/attacks/missed/recall.
     """
-    y = np.asarray(y).astype(int)
+    raw_y = np.asarray(y)
+    if raw_y.ndim != 1 or not np.isin(raw_y, [0, 1]).all():
+        raise ValueError(
+            "Error analysis requires a one-dimensional binary label vector"
+        )
+    y = raw_y.astype(int)
     scores = np.asarray(scores, dtype=float)
-    family = np.asarray(family).astype(str)
+    if scores.ndim != 2 or scores.shape[0] != len(y) or scores.shape[1] == 0:
+        raise ValueError("Scores must have shape (n_samples, n_models) matching y")
+    if not np.isfinite(scores).all():
+        raise ValueError("Error-analysis scores must be finite")
+    raw_family = np.asarray(family)
+    if raw_family.ndim != 1 or len(raw_family) != len(y):
+        raise ValueError("Family labels must be a vector matching y")
+    if pd.isna(raw_family).any():
+        raise ValueError("Family labels cannot contain missing values")
+    family = raw_family.astype(str)
+    if not 0 <= float(threshold) <= 1:
+        raise ValueError("Fusion threshold must be between 0 and 1")
     votes = (scores >= 0.5).sum(axis=1)
     fused = scores.mean(axis=1)
     decision = (fused >= threshold).astype(int)
-    majority = (votes >= 3).astype(int)
+    required_votes = scores.shape[1] // 2 + 1
+    majority = (votes >= required_votes).astype(int)
 
     fn = (y == 1) & (decision == 0)
     fp = (y == 0) & (decision == 1)
@@ -85,12 +102,12 @@ def compute_error_analysis(y, scores, threshold, family):
             "missed_attacks": int(((votes == v) & fn).sum()),
             "false_alarms": int(((votes == v) & fp).sum()),
         }
-        for v in range(6)
+        for v in range(scores.shape[1] + 1)
     ]
 
     out = {
         "threshold": float(threshold),
-        "test_rows": int(len(y)),
+        "test_rows": len(y),
         "missed_attacks": int(fn.sum()),
         "false_alarms": int(fp.sum()),
         "majority_missed_attacks": int(((y == 1) & (majority == 0)).sum()),

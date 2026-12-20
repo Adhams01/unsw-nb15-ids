@@ -11,7 +11,7 @@ This package contains all modules for the IDS project:
 - ensembles: voting and fusion
 - tuning: threshold optimisation
 - explain: feature importance
-- multiclass: 10-family extension
+- multiclass: 10-class extension
 - committee: save/load trained models
 - charts: figure generation
 - errors: error analysis

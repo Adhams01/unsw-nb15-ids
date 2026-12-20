@@ -30,11 +30,21 @@ def fit_model(model, name, X, y):
     estimator
         The fitted model (mutated in place and returned).
     """
+    if len(X) == 0:
+        raise ValueError(f"Cannot fit {name} on an empty training matrix")
+    if len(X) != len(y):
+        raise ValueError(
+            f"Training matrix and labels have different row counts for {name}"
+        )
     fit_X, fit_y = X, y
     if name.startswith("k-NN") and len(X) > KNN_TRAIN_CAP:
         idx = np.random.RandomState(SEED).choice(len(X), KNN_TRAIN_CAP, replace=False)
         fit_X, fit_y = X[idx], y.iloc[idx]
         print(f"    [{name}] subsampled to {KNN_TRAIN_CAP:,} rows")
+    if name.startswith("k-NN") and len(fit_X) < model.n_neighbors:
+        # Small custom CSVs cannot use five neighbours when fewer rows exist.
+        model.n_neighbors = max(1, len(fit_X))
+        print(f"    [{name}] using {model.n_neighbors} neighbour(s) for this small run")
     model.fit(fit_X, fit_y)
     return model
 

@@ -10,6 +10,8 @@ answers a different question, and all three are exported as CSV evidence:
                      other two are not artefacts
 """
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 from sklearn.inspection import permutation_importance
@@ -42,12 +44,25 @@ def explain(
         Where the importance CSVs are written (GUI custom runs use this).
     n_perm : int, optional
         Maximum number of test rows used for permutation importance.
+    n_repeats : int, optional
+        Number of permutation repeats; must be positive.
 
     Returns
     -------
     dict[str, pandas.Series]
         rf_importance and permutation_importance series for the charts.
     """
+    tables_dir = Path(tables_dir)
+    tables_dir.mkdir(parents=True, exist_ok=True)
+    if len(Xte) == 0:
+        raise ValueError("Explainability needs at least one test row.")
+    if Xte.shape[1] != len(feat_names) or len(y_test) != len(Xte):
+        raise ValueError(
+            "Explainability features and labels do not match the test matrix"
+        )
+    if int(n_perm) <= 0 or int(n_repeats) <= 0:
+        raise ValueError("n_perm and n_repeats must both be positive")
+    y_values = np.asarray(y_test)
     rf = models["Random Forest"]
     imp = pd.Series(rf.feature_importances_, index=feat_names).sort_values(
         ascending=False
@@ -69,11 +84,11 @@ def explain(
     pi = permutation_importance(
         rf,
         Xte[sub],
-        y_test.iloc[sub],
+        y_values[sub],
         n_repeats=n_repeats,
         random_state=SEED,
         scoring="f1",
-        n_jobs=-1,
+        n_jobs=1,
     )
     pi_s = pd.Series(pi.importances_mean, index=feat_names).sort_values(ascending=False)
     pi_s.head(20).to_csv(tables_dir / "permutation_importance.csv")

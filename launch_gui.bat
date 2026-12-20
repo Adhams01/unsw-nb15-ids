@@ -4,7 +4,7 @@ REM OWNER: Adham Sobhy (integration)
 title UNSW-NB15 IDS - Desktop App
 cd /d "%~dp0"
 set LOKY_MAX_CPU_COUNT=4
-set PYTHONWARNINGS=ignore
+REM Keep Python warnings visible for diagnosis.
 python src\gui.py
 if errorlevel 1 (
     echo.

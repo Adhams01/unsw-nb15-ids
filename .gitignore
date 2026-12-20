@@ -1,5 +1,6 @@
 # Python
 __pycache__/
+.ipynb_checkpoints/
 *.py[cod]
 *.egg-info/
 .venv/
@@ -15,8 +16,25 @@ data/
 *.joblib
 *.pkl
 
-# Submission working files (local only)
+# Submission working files and staging (local only)
 not_to_submit/
+submission/
+GroupNN_ProjectTitle/
+
+# Generated document working files
+tmp/
+outputs/
+.ruff_cache/
+.droid-backups/
+*.zip
+
+# Local drafts and unsigned templates: keep for reference, do not commit
+drafts/
+report_draft.docx
+slides_draft.docx
+Team_Masters_Workload_Plan.docx
+AI_declaration_template.docx
+AI_declaration_template.pdf
 
 # OS / editor noise
 Thumbs.db

@@ -6,6 +6,10 @@ replayed. The recommended threshold travels with the models so the demo can
 never silently fall back to 0.50.
 """
 
+import os
+
+os.environ.setdefault("LOKY_MAX_CPU_COUNT", "4")
+
 import joblib
 
 from config import MODELS_DIR
@@ -52,13 +56,29 @@ def load_committee():
     FileNotFoundError
         If the committee has not been trained yet (run pipeline.py first).
     """
-    if not (MODELS_DIR / "committee_meta.joblib").exists():
+    required = [
+        MODELS_DIR / "preprocessor.joblib",
+        MODELS_DIR / "committee_meta.joblib",
+    ]
+    required.extend(MODELS_DIR / filename for filename in MODEL_FILES.values())
+    missing = [path.name for path in required if not path.is_file()]
+    if missing:
         raise FileNotFoundError(
-            "No saved committee - run `python src/pipeline.py` first."
+            "Saved committee is incomplete (missing: "
+            + ", ".join(missing)
+            + "). Run `python src/pipeline.py` first."
         )
     pre = joblib.load(MODELS_DIR / "preprocessor.joblib")
+    meta = joblib.load(MODELS_DIR / "committee_meta.joblib")
+    expected_names = list(MODEL_FILES)
+    if meta.get("model_names") != expected_names:
+        raise ValueError(
+            "Saved committee metadata does not match the required model order"
+        )
+    threshold = float(meta["recommended_threshold"])
+    if not 0 <= threshold <= 1:
+        raise ValueError("Saved committee threshold must be between 0 and 1")
     models = {
         name: joblib.load(MODELS_DIR / fname) for name, fname in MODEL_FILES.items()
     }
-    meta = joblib.load(MODELS_DIR / "committee_meta.joblib")
-    return pre, models, float(meta["recommended_threshold"])
+    return pre, models, threshold

@@ -3,7 +3,7 @@
   submission/figures/confusion_matrix.png - fused score @ tuned threshold,
     raw counts, labelled axes.
   submission/figures/pr_curve.png         - precision-recall curve of the
-    fused attack score (positive class is the minority of interest).
+    fused attack score, showing alert reliability at different recall levels.
 
 Run:  python src/make_report_figures.py
 """
@@ -24,15 +24,16 @@ from sklearn.metrics import (
     average_precision_score,
     confusion_matrix,
     precision_recall_curve,
+    recall_score,
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import committee
-from config import CAT_COLS, DROP_COLS, ROOT, TARGET, TEST_CSV
+from config import CAT_COLS, DROP_COLS, SUBMISSION_FIGURES_DIR, TARGET, TEST_CSV
 from models import model_scores
 
-FIG_DIR = ROOT / "submission" / "figures"
+FIG_DIR = SUBMISSION_FIGURES_DIR
 
 
 def main():
@@ -49,7 +50,7 @@ def main():
     pred = (fused >= threshold).astype(int)
 
     # ---- confusion matrix with counts ----------------------------------
-    tn, fp, fn, tp = confusion_matrix(y, pred).ravel()
+    tn, fp, fn, tp = confusion_matrix(y, pred, labels=[0, 1]).ravel()
     cm = np.array([[tn, fp], [fn, tp]])
     fig, ax = plt.subplots(figsize=(4.6, 4.0))
     ax.imshow(cm, cmap="Blues")
@@ -82,10 +83,21 @@ def main():
     # ---- precision-recall curve ----------------------------------------
     prec, rec, _ = precision_recall_curve(y, fused)
     ap = average_precision_score(y, fused)
+    operating_recall = recall_score(y, pred, zero_division=0)
     fig, ax = plt.subplots(figsize=(4.6, 4.0))
-    ax.plot(rec, prec, color="#3fb1e8", lw=2, label=f"Score fusion (PR-AUC = {ap:.3f})")
+    ax.plot(
+        rec,
+        prec,
+        color="#3fb1e8",
+        lw=2,
+        label=f"Score fusion (average precision = {ap:.3f})",
+    )
     ax.axvline(
-        0.982, color="#f4a52c", ls="--", lw=1, label="Chosen operating recall ~ 0.98"
+        operating_recall,
+        color="#f4a52c",
+        ls="--",
+        lw=1,
+        label=(f"Chosen threshold {threshold:.2f} (recall = {operating_recall:.3f})"),
     )
     ax.set_xlabel("Recall (attack coverage)")
     ax.set_ylabel("Precision (alert reliability)")

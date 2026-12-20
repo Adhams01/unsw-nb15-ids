@@ -46,6 +46,7 @@ from config import (
 )
 from data import load_split
 from ensembles import majority_vote, score_fusion
+from errors import compute_error_analysis
 from evaluate import run_binary_evaluation
 from explain import explain
 from features import build_preprocessor, encode_fit, encode_transform
@@ -66,9 +67,10 @@ def main(progress=None, include_multiclass=True):
         ``progress(key, label, detail)`` called as each stage starts. The
         GUI uses this to drive its stage list instead of a plain console.
     include_multiclass : bool
-        Run the 10-family extension. The GUI exposes this as a checkbox;
+        Run the 10-class extension. The GUI exposes this as a checkbox;
         the binary run alone is enough to reproduce the main result.
     """
+
     def stage(key, label, detail=""):
         """Notify a GUI/progress listener that a stage has started."""
         if progress is not None:
@@ -132,9 +134,28 @@ def main(progress=None, include_multiclass=True):
     print("\n" + "=" * 70)
     print("B. THRESHOLD TUNING (validation split carved from training data)")
     print("=" * 70)
-    stage("tune", "Threshold tuning on validation", "carving a validation split from train")
+    stage(
+        "tune",
+        "Threshold tuning on validation",
+        "carving a validation split from train",
+    )
     _tuning, sweep_df, rec_thr, operating = tune_threshold(
         X_train, y_train, cat_cols, num_cols, fused_score, y_test
+    )
+
+    # ---- 6b. error analysis at the selected operating point ---------------
+    score_matrix = np.column_stack([scores_test[name] for name in names])
+    family = test["attack_cat"].astype(str).str.strip()
+    error_analysis, error_by_family = compute_error_analysis(
+        y_test.to_numpy(), score_matrix, rec_thr, family.to_numpy()
+    )
+    error_by_family.to_csv(TABLES_DIR / "error_by_family.csv", index=False)
+    with open(METRICS_DIR / "error_analysis.json", "w", encoding="utf-8") as handle:
+        json.dump(error_analysis, handle, indent=2)
+    stage(
+        "error",
+        "Error analysis by family",
+        f"{error_analysis['missed_attacks']:,} missed / {error_analysis['false_alarms']:,} false alarms",
     )
 
     # ---- 7. multiclass extension -----------------------------------------
@@ -151,7 +172,7 @@ def main(progress=None, include_multiclass=True):
             per_class,
             y_test_mc,
         ) = run_multiclass(Xtr, train, test, Xte)
-        stage("multiclass", "Multiclass attack-family extension", "10 families")
+        stage("multiclass", "Multiclass attack-family extension", "10 classes")
     else:
         _mc_models = _mc_results = _mc_fused_scores = None
         mc_fused_pred = classes = per_class = y_test_mc = None
@@ -161,7 +182,11 @@ def main(progress=None, include_multiclass=True):
     # ---- 8a. save artefacts for the demo ---------------------------------
     print("\nsaving trained artefacts for the live demo ...")
     committee.save_committee(pre, models, rec_thr, classes)
-    stage("save", "Save committee + export charts/tables", "results/models, results/tables")
+    stage(
+        "save",
+        "Save committee + export charts/tables",
+        "results/models, results/tables",
+    )
 
     # ---- 8b. charts --------------------------------------------------------
     order = names + ["Majority Voting (3/5)", "Score Fusion (avg)"]
@@ -175,7 +200,9 @@ def main(progress=None, include_multiclass=True):
     if include_multiclass:
         charts.multiclass_per_class(per_class, classes)
         charts.multiclass_confusion(y_test_mc, mc_fused_pred, classes)
-    stage("charts", "Export figures and metric tables", "results/charts, results/tables")
+    stage(
+        "charts", "Export figures and metric tables", "results/charts, results/tables"
+    )
 
     # ---- 8c. final export --------------------------------------------------
     metrics_df = pd.DataFrame(results).T

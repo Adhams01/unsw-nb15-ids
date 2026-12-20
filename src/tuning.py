@@ -10,6 +10,7 @@ test set. A bootstrap gives 95% confidence intervals for the report.
 """
 
 import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -37,6 +38,29 @@ from features import encode_fit, encode_transform
 from metrics import binary_metrics
 from models import build_models, model_scores
 from train import fit_all
+
+
+def _fallback_validation_split(y_train):
+    """Create a deterministic class-aware split for very small CSVs."""
+    labels = np.asarray(y_train).astype(int)
+    if len(labels) < 4 or any(np.sum(labels == value) < 2 for value in (0, 1)):
+        raise ValueError(
+            "Threshold tuning needs at least two training rows per class "
+            "so both classes can appear in train and validation splits."
+        )
+    rng = np.random.RandomState(SEED)
+    train_indices, validation_indices = [], []
+    for value in (0, 1):
+        indices = np.flatnonzero(labels == value)
+        rng.shuffle(indices)
+        validation_count = min(
+            max(1, round(len(indices) * VAL_FRACTION)), len(indices) - 1
+        )
+        validation_indices.extend(indices[:validation_count])
+        train_indices.extend(indices[validation_count:])
+    rng.shuffle(train_indices)
+    rng.shuffle(validation_indices)
+    return np.asarray(train_indices), np.asarray(validation_indices)
 
 
 def tune_threshold(
@@ -70,12 +94,17 @@ def tune_threshold(
     dict
         Full tuning record; also returns the recommended threshold float.
     """
-    idx_tr, idx_val = train_test_split(
-        np.arange(len(X_train_df)),
-        test_size=VAL_FRACTION,
-        random_state=SEED,
-        stratify=y_train,
-    )
+    try:
+        idx_tr, idx_val = train_test_split(
+            np.arange(len(X_train_df)),
+            test_size=VAL_FRACTION,
+            random_state=SEED,
+            stratify=y_train,
+        )
+    except ValueError:
+        # Small user files can be too small for sklearn's stratified split.
+        # Keep the official split unchanged and use a deterministic fallback.
+        idx_tr, idx_val = _fallback_validation_split(y_train)
 
     pre_val = ColumnTransformer(
         [
@@ -100,14 +129,20 @@ def tune_threshold(
     sweep = [
         {
             "threshold": float(t),
-            "precision": precision_score(yval, (val_fused >= t).astype(int)),
-            "recall": recall_score(yval, (val_fused >= t).astype(int)),
-            "f1": f1_score(yval, (val_fused >= t).astype(int)),
+            "precision": precision_score(
+                yval, (val_fused >= t).astype(int), zero_division=0
+            ),
+            "recall": recall_score(yval, (val_fused >= t).astype(int), zero_division=0),
+            "f1": f1_score(yval, (val_fused >= t).astype(int), zero_division=0),
             "accuracy": accuracy_score(yval, (val_fused >= t).astype(int)),
         }
         for t in THRESHOLD_GRID
     ]
     sweep_df = pd.DataFrame(sweep)
+    tables_dir = Path(tables_dir)
+    metrics_dir = Path(metrics_dir)
+    tables_dir.mkdir(parents=True, exist_ok=True)
+    metrics_dir.mkdir(parents=True, exist_ok=True)
     sweep_df.to_csv(tables_dir / "threshold_sweep_validation.csv", index=False)
 
     best_f1 = sweep_df.loc[sweep_df["f1"].idxmax()]
@@ -163,20 +198,39 @@ def tune_threshold(
 def bootstrap_ci(y_test, score, threshold, n=BOOTSTRAP_N):
     """95% percentile CI for F1/recall/precision/AUC at one threshold.
 
-    Resamples the test set with replacement so the report can quote a range
-    instead of a bare point estimate.
+    Resamples the test set with replacement.  Resamples containing only one
+    class are skipped because their ROC-AUC is undefined; small custom runs
+    therefore produce an honest unavailable interval instead of a crash.
     """
+    raw_y = np.asarray(y_test)
+    score = np.asarray(score, dtype=float)
+    if raw_y.ndim != 1 or not np.isin(raw_y, [0, 1]).all():
+        raise ValueError("Bootstrap labels must be a one-dimensional binary vector")
+    if not len(raw_y) or score.shape != raw_y.shape or not np.isfinite(score).all():
+        raise ValueError("Bootstrap scores must be finite and match non-empty labels")
+    if not 0 <= float(threshold) <= 1:
+        raise ValueError("Bootstrap threshold must be between 0 and 1")
+    if int(n) < 0:
+        raise ValueError("Bootstrap resample count cannot be negative")
+    y = raw_y.astype(int)
     pred = (score >= threshold).astype(int)
     rng = np.random.RandomState(SEED)
     boot = {"f1": [], "recall": [], "precision": [], "roc_auc": []}
-    for _ in range(n):
-        b = rng.randint(0, len(y_test), len(y_test))
-        yb, pb, sb = y_test.iloc[b].values, pred[b], score[b]
-        boot["f1"].append(f1_score(yb, pb))
-        boot["recall"].append(recall_score(yb, pb))
-        boot["precision"].append(precision_score(yb, pb))
+    for _ in range(int(n)):
+        indices = rng.randint(0, len(y), len(y))
+        yb, pb, sb = y[indices], pred[indices], score[indices]
+        if len(np.unique(yb)) < 2:
+            continue
+        boot["f1"].append(f1_score(yb, pb, zero_division=0))
+        boot["recall"].append(recall_score(yb, pb, zero_division=0))
+        boot["precision"].append(precision_score(yb, pb, zero_division=0))
         boot["roc_auc"].append(roc_auc_score(yb, sb))
+    unavailable = [float("nan"), float("nan")]
     return {
-        k: [float(np.percentile(v, 2.5)), float(np.percentile(v, 97.5))]
-        for k, v in boot.items()
+        key: (
+            [float(np.percentile(values, 2.5)), float(np.percentile(values, 97.5))]
+            if values
+            else unavailable.copy()
+        )
+        for key, values in boot.items()
     }

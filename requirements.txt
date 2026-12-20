@@ -8,9 +8,12 @@ matplotlib==3.10.0
 # Document and presentation generation
 python-docx==1.2.0
 python-pptx==1.0.2
-
-# Chart previews inside the desktop app (src/gui.py)
 Pillow==13.0.0
-customtkinter==6.0.0
 
-# Python 3.13 (developed and tested on 3.13.x)
+# Desktop application and embedded charts (src/gui.py)
+PySide6==6.8.3
+
+# Development and style checks
+ruff==0.17.6
+
+# Python 3.13.1 (developed and tested on 3.13.1)
