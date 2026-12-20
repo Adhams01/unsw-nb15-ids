@@ -14,6 +14,7 @@ from sklearn.tree import DecisionTreeClassifier
 
 from config import SEED
 
+# Contributor: Maged - model definitions and hyperparameters
 
 def build_models():
     """Return the five classifiers in reporting order.
