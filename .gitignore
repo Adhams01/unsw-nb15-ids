@@ -1,39 +1,34 @@
 # Python
 __pycache__/
-.ipynb_checkpoints/
 *.py[cod]
 *.egg-info/
 .venv/
 venv/
+.ruff_cache/
 
-# Experiment outputs (regenerate with `python src/pipeline.py`)
+# Experiment outputs (regenerate with `python code/pipeline.py`)
 results/
+submission/
 
-# Dataset - too large for git; download instructions are in README.md
+# Dataset - too large for git and not redistributable; README has download link
 data/
+code/data/
 
-# Trained model artefacts (outputs, not source)
+# Trained model artefacts
 *.joblib
 *.pkl
-
-# Submission working files and staging (local only)
-not_to_submit/
-submission/
 
 # Generated document working files
 tmp/
 outputs/
-.ruff_cache/
 .droid-backups/
 *.zip
 
 # Local drafts and unsigned templates: keep for reference, do not commit
 drafts/
-report_draft.docx
-slides_draft.docx
-Team_Masters_Workload_Plan.docx
-AI_declaration_template.docx
-AI_declaration_template.pdf
+*.docx
+*.pptx
+*.pdf
 
 # OS / editor noise
 Thumbs.db
@@ -41,6 +36,3 @@ Desktop.ini
 ~$*
 *.tmp
 NUL
-*.docx
-*.pptx
-MISSING_FILES.txt
