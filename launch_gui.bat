@@ -5,7 +5,7 @@ title UNSW-NB15 IDS - Desktop App
 cd /d "%~dp0"
 set LOKY_MAX_CPU_COUNT=4
 REM Keep Python warnings visible for diagnosis.
-python src\gui.py
+python code\gui.py
 if errorlevel 1 (
     echo.
     echo [!] Could not start the app.

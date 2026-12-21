@@ -410,6 +410,7 @@ class App(QMainWindow):
         self._status("Loading…", AMBER)
 
         def work():
+            """Load the boot/demo session off the UI thread and report the outcome."""
             try:
                 boot_session.load_project()
                 self._post(self._boot_done, token, boot_session)
@@ -461,6 +462,7 @@ class App(QMainWindow):
         self._status("Loading official data…", AMBER)
 
         def work():
+            """Load the official UNSW-NB15 session off the UI thread and report the outcome."""
             try:
                 official_session = Session()
                 official_session.load_project()
@@ -553,6 +555,7 @@ class App(QMainWindow):
         truth = "attack" if int(result["truth"]) == 1 else "normal"
 
         def outcome(predicted):
+            """Classify one test row as correct, missed attack or false alarm."""
             predicted = str(predicted).lower()
             if predicted == truth:
                 return "correct"
@@ -587,6 +590,7 @@ class App(QMainWindow):
         generation = self._session_generation
 
         def work():
+            """Build one session chart off the UI thread and post it back."""
             try:
                 figure = gui_charts.build_session(key, self.session)
                 self._post(self._chart_ready, host, loading, figure, token, generation, height)
@@ -987,6 +991,7 @@ class App(QMainWindow):
         self.explain_status.setStyleSheet(f"color: {AMBER};")
 
         def work():
+            """Compute per-flow explanation features off the UI thread."""
             try:
                 features = session.explain_flow(position, n_repeats=3, background=32)
                 self._post(self._show_explain, features, token)
@@ -1084,6 +1089,7 @@ class App(QMainWindow):
         row_layout.addWidget(editor, 1)
 
         def choose():
+            """Open a CSV file dialog and store the chosen path for train or test."""
             selected = QFileDialog.getOpenFileName(self, f"Choose {title}", "", "CSV files (*.csv);;All files (*)")[0]
             if not selected:
                 return
@@ -1192,17 +1198,21 @@ class App(QMainWindow):
 
         class QueueWriter:
             def __init__(self, app):
+                """File-like object that forwards writes to the GUI worker queue."""
                 self.app = app
 
             def write(self, text):
+                """Write redirected stdout text into the GUI log queue."""
                 if text and text.strip():
                     self.app._post(self.app._append_custom_log, text, token)
 
             def flush(self):
-                pass
+                """No-op flush to satisfy the file-like interface."""
 
         def work():
+            """Run the custom-data pipeline off the UI thread."""
             def stage(key, name, detail):
+                """Report one pipeline stage to the GUI log."""
                 self._post(self._custom_stage, token, key, name, detail)
 
             try:
@@ -1339,6 +1349,7 @@ class App(QMainWindow):
         self.generate_chart_button.setEnabled(False)
 
         def work():
+            """Build a custom-session chart off the UI thread."""
             try:
                 figure = gui_charts.build_session(key, self.session)
                 self._post(self._chart_preview_ready, figure, token, generation)
@@ -1450,6 +1461,7 @@ class App(QMainWindow):
         self.table_status.setStyleSheet(f"color: {ACCENT};")
 
         def work():
+            """Read a results table off the UI thread."""
             try:
                 if name == "active_test":
                     frame = self.session.test.head(MAX_TABLE_ROWS)
@@ -1731,6 +1743,7 @@ class App(QMainWindow):
         self.error_examples_status.setStyleSheet(f"color: {AMBER};")
 
         def work():
+            """Fetch error example rows off the UI thread."""
             try:
                 rows = session.error_examples(kind=kind, limit=100)
                 self._post(self._show_error_examples, rows, token, generation)
@@ -1981,6 +1994,7 @@ class App(QMainWindow):
         _clear_layout(self.explain_page_layout)
 
         def work():
+            """Compute per-flow explanation features for the results page."""
             try:
                 features = session.explain_flow(position, n_repeats=3, background=32)
                 self._post(self._show_explain_page, features, position, token, generation)
@@ -2194,17 +2208,21 @@ class App(QMainWindow):
 
         class QueueWriter:
             def __init__(self, app):
+                """File-like object that forwards writes to the GUI worker queue."""
                 self.app = app
 
             def write(self, text):
+                """Write redirected stdout text into the GUI log queue."""
                 if text and text.strip():
                     self.app._post(self.app._append_pipeline_log, text, token)
 
             def flush(self):
-                pass
+                """No-op flush to satisfy the file-like interface."""
 
         def work():
+            """Run the full UNSW-NB15 pipeline off the UI thread."""
             def stage(key, name, detail):
+                """Report one pipeline stage to the GUI log."""
                 self._post(self._pipeline_stage, token, key, name, detail)
 
             try:

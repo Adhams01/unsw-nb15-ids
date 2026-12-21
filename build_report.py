@@ -317,61 +317,65 @@ para(
     doc,
     "The official split shares 1,302 feature vectors between train and test, so 8,541 test rows (10.4%) carry a "
     "vector also seen in training. Re-scoring with those rows removed (73,791 rows kept): RF accuracy 86.6% / "
-    "F1 88.4%; fusion 84.6% / 86.9%; DT 84.5% / 86.7% — the ranking is unchanged, so the overlap does not drive "
+    "F1 88.4%; fusion 84.6% / 86.9%; DT 84.4% / 86.7% — the ranking is unchanged, so the overlap does not drive "
     "the result.",
 )
 sub(doc, "3.5 Error analysis and explainability")
 para(
     doc,
     "At threshold 0.53, RF missed 687 of 45,332 attacks (1.5%) and raised 9,708 false alarms on 37,000 normal "
-    "flows (26.2% of normal traffic flagged). Errors concentrate in Fuzzers: 634 of 6,062 missed (10.5% of that "
-    "family; family recall 89.5%), versus ≤0.5% missed for Exploits, DoS, Reconnaissance and Shellcode; "
-    "Analysis, Backdoor, Generic and Worms had zero misses. For a SOC the residual risk is concentrated in one family — "
-    "Fuzzers look most like benign traffic to the model. Top features by RF importance and permutation analysis: "
-    "sttl, dload, ct_state_ttl, rate, dttl, synack, sbytes, ct_dst_src_ltm — mostly flow volume/duration "
-    "statistics, consistent with flow-level detection.",
+    "flows (26.2% flagged). Errors concentrate in Fuzzers: 634 of 6,062 missed (family recall 89.5%, the "
+    "worst), versus ≤0.5% for Exploits, DoS, Reconnaissance and Shellcode; Analysis, Backdoor, Generic and "
+    "Worms had zero misses. For a SOC the residual risk sits in one family that looks benign to the model. Top "
+    "features by RF importance and permutation analysis: sttl, dload, ct_state_ttl, rate, dttl, synack, "
+    "sbytes, ct_dst_src_ltm — mostly flow volume/duration statistics.",
 )
 sub(doc, "3.6 Multiclass extension")
 para(
     doc,
     "We also trained the same five models for 10-class attack-family classification on the same fit split "
     "(averaging convention: macro-F1, which weights every class equally regardless of support). On the locked "
-    "test set: Random Forest accuracy 76.2% / macro-F1 0.458; Decision Tree 75.3% / 0.488 (best macro-F1); "
-    "score fusion 74.9% / 0.439; majority voting 72.7% / 0.411; k-NN 71.0% / 0.395; Logistic Regression 69.9% / "
-    "0.335; Linear SVM 68.4% / 0.336. The committee does not beat the best single model on rare families (Worms: "
-    "130 fit rows, Shellcode: 1,133). Binary detection is the deployed task; multiclass is exploratory.",
+    "test set, Decision Tree has the best macro-F1 (0.488; accuracy 75.3%) and Random Forest the best accuracy "
+    "(76.2%); fusion reaches 0.439 and voting 0.411 — the committee does not beat the best single model on rare "
+    "families (Worms: 130 fit rows, Shellcode: 1,133). Binary detection is the deployed task; multiclass is "
+    "exploratory.",
 )
 
 # ---------- 4. figures ------------------------------------------------------
 heading(doc, "4. Figures")
-figure(
+# Figures 1 (CM) and 2 (ROC) side by side; Figure 3 (PR) below, centred.
+tbl = doc.add_table(rows=1, cols=2)
+tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+for cell, img, cap in (
+    (tbl.rows[0].cells[0], FIGURES / "confusion_matrix.png",
+     "Figure 1. Confusion matrix — Random Forest @0.53, UNSW-NB15 test set "
+     "(TN 27,292 / FP 9,708 / FN 687 / TP 44,645)."),
+    (tbl.rows[0].cells[1], CHARTS / "roc_curves.png",
+     "Figure 2. ROC curves — five models + score fusion, UNSW-NB15 test set "
+     "(Random Forest AUC 0.982)."),
+):
+    cp = cell.paragraphs[0]
+    cp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    cp.add_run().add_picture(str(img), width=Cm(7.2))
+    cap_p = cell.add_paragraph()
+    cap_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    r = cap_p.add_run(cap)
+    r.italic = True
+    r.font.size = Pt(9)
+p = doc.add_paragraph()
+p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+p.add_run().add_picture(str(FIGURES / "pr_curve.png"), width=Cm(6.6))
+para(
     doc,
-    FIGURES / "confusion_matrix.png",
-    7.0,
-    "Figure 1. Confusion matrix — Random Forest @0.53, UNSW-NB15 test set "
-    "(TN 27,292 / FP 9,708 / FN 687 / TP 44,645).",
-)
-figure(
-    doc,
-    CHARTS / "roc_curves.png",
-    7.0,
-    "Figure 2. ROC curves — five models + score fusion, UNSW-NB15 test set "
-    "(Random Forest AUC 0.982).",
-)
-figure(
-    doc,
-    FIGURES / "pr_curve.png",
-    7.0,
     "Figure 3. Precision–recall curve — Random Forest attack score, UNSW-NB15 "
     "test set (average precision 0.987).",
+    size=9, italic=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=4,
 )
 para(
     doc,
-    "Figure 1 shows that at threshold 0.53 RF misses only 687 of 45,332 attacks (FN) but flags 9,708 of 37,000 "
-    "normal flows (FP) — the cost of high recall. Figure 2 shows all models well above chance; RF (AUC 0.982) "
-    "leads fusion (0.977) and DT (0.974), so ranking quality and operating point agree on the ranking. Figure 3 "
-    "is the check for rare-attack deployments: precision stays high until recall approaches 1, after which "
-    "false alarms rise sharply.",
+    "Figure 1 shows that at threshold 0.53 RF misses 687 of 45,332 attacks (FN) but flags 9,708 of 37,000 "
+    "normal flows (FP). Figure 2 shows all models well above chance; RF (AUC 0.982) leads fusion (0.977) and DT "
+    "(0.974). Figure 3 is the rare-attack check: precision stays high until recall approaches 1.",
     space_after=6,
 )
 
@@ -380,20 +384,19 @@ heading(doc, "Conclusion")
 para(
     doc,
     "We recommend Random Forest at threshold 0.53: accuracy 87.4%, precision 82.1%, recall 98.5%, F1 89.6%, "
-    "ROC-AUC 0.982 on the locked test set (bootstrap 95% F1 CI 89.4–89.8%). The five-model committee was "
-    "evaluated honestly and does not beat the best single model on this data; use majority voting (99.1% recall) "
-    "or fusion @0.16 only if missed attacks dominate analyst cost — on this test set those operating points "
-    "trade thousands of extra false alarms for a handful of additional detections. Limitations: UNSW-NB15 is "
-    "2015 testbed traffic; k-NN is trained on a 50,000-row subsample; the LinearSVC score is a sigmoid of the "
-    "margin, not a calibrated probability; the official split shares 1,302 feature vectors (the §3.4 sensitivity "
-    "analysis shows the ranking is unchanged).",
+    "ROC-AUC 0.982 on the locked test set (bootstrap 95% F1 CI 89.4–89.8%). The committee was evaluated "
+    "honestly and does not beat the best single model; use voting (99.1% recall) or fusion @0.16 only if missed "
+    "attacks dominate analyst cost — those points trade thousands of extra false alarms for a few detections. "
+    "Limitations: 2015 testbed traffic; k-NN trained on a 50,000-row subsample; the LinearSVC score is a sigmoid "
+    "margin, not a calibrated probability; the official split shares 1,302 feature vectors (§3.4 shows the "
+    "ranking is unchanged).",
 )
 
 # ---------- references ------------------------------------------------------
 heading(doc, "References")
-para(doc, "[1] H. A. Ahmed, A. Hameed, N. Z. Bawany, \"Network intrusion detection using oversampling technique and machine learning algorithms,\" PeerJ Computer Science, vol. 8, e820, 2022. DOI: 10.7717/peerj-cs.820.", size=10, space_after=2)
-para(doc, "[2] S. More, M. Idrissi, H. Mahmoud, A. T. Asyhari, \"Enhanced intrusion detection systems performance with UNSW-NB15 data analysis,\" Algorithms, vol. 17, no. 2, 64, 2024. DOI: 10.3390/a17020064.", size=10, space_after=2)
-para(doc, "[3] N. Moustafa, J. Slay, \"UNSW-NB15: a comprehensive data set for network intrusion detection systems,\" MilCIS, 2015. DOI: 10.1109/MilCIS.2015.7348942.", size=10)
+para(doc, "[1] H. A. Ahmed, A. Hameed, N. Z. Bawany, \"Network intrusion detection using oversampling technique and machine learning algorithms,\" PeerJ Computer Science, vol. 8, e820, 2022. DOI: 10.7717/peerj-cs.820.", size=9, space_after=1)
+para(doc, "[2] S. More, M. Idrissi, H. Mahmoud, A. T. Asyhari, \"Enhanced intrusion detection systems performance with UNSW-NB15 data analysis,\" Algorithms, vol. 17, no. 2, 64, 2024. DOI: 10.3390/a17020064.", size=9, space_after=1)
+para(doc, "[3] N. Moustafa, J. Slay, \"UNSW-NB15: a comprehensive data set for network intrusion detection systems,\" MilCIS, 2015. DOI: 10.1109/MilCIS.2015.7348942.", size=9)
 
 doc.save(OUT)
 print("wrote", OUT)

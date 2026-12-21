@@ -237,6 +237,7 @@ class SortableTableItem(QTableWidgetItem):
     """Table item that sorts numbers numerically instead of lexically."""
 
     def __init__(self, cell):
+        """Table item carrying an optional numeric sort key."""
         super().__init__(cell.text)
         self.sort_value = cell.sort_value if cell.sort_value is not None else cell.text
         alignment = {
@@ -249,6 +250,7 @@ class SortableTableItem(QTableWidgetItem):
             self.setForeground(QColor(cell.color))
 
     def __lt__(self, other):
+        """Order items by sort key, falling back to text."""
         left = getattr(self, "sort_value", self.text())
         right = getattr(other, "sort_value", other.text())
         try:
@@ -282,6 +284,7 @@ class DataTable(QTableWidget):
     """Read-only, sortable Qt table with comfortable row heights."""
 
     def __init__(self, columns=None, parent=None):
+        """Styled results table with consistent headers and row heights."""
         super().__init__(parent)
         self.setObjectName("DataTable")
         self.setAlternatingRowColors(True)
@@ -351,6 +354,7 @@ class ChartView(QWidget):
     """Embed a matplotlib figure and its optional Qt navigation toolbar."""
 
     def __init__(self, figure, parent=None, height=340, toolbar=True):
+        """Matplotlib figure widget with optional toolbar and fixed height."""
         super().__init__(parent)
         self.figure = figure
         # Qt resizes the canvas after the figure was laid out for its original size.
@@ -371,6 +375,7 @@ class ScoreGauge(QWidget):
     """A compact fused-score bar with a visible decision threshold."""
 
     def __init__(self, parent=None):
+        """Small score/threshold slider widget used by the GUI."""
         super().__init__(parent)
         self.score = 0.0
         self.threshold = 0.5

@@ -167,6 +167,7 @@ def _empty(message):
 
 
 def _source_name(session):
+    """Return a display name for the session's data source."""
     return str(getattr(session, "name", "Active data"))
 
 
@@ -615,6 +616,7 @@ class _LegacyProject:
     """Small adapter for callers of the old project-mode chart API."""
 
     def __init__(self, score_fn):
+        """Initialise the embedded figure with the session's score function."""
         self.mode = "project"
         self.name = "Official UNSW-NB15"
         self.results = load_json(METRICS_DIR / "metrics_summary.json", {})

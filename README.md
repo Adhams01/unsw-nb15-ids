@@ -20,8 +20,7 @@ python code/errors.py                # error breakdown by family / vote band
 python code/gui.py                   # desktop app (everything from one window)
 ```
 
-Or double-click **`launch_gui.bat`** (desktop app) or **`run_project.bat`**
-(one-click menu for every stage).
+Or double-click **`launch_gui.bat`** to open the desktop app.
 
 ### Desktop app
 
@@ -60,7 +59,7 @@ the run page carries provenance.
 > trains the committee, tunes the threshold on validation data, evaluates on
 > the locked test set without using test labels for threshold selection, and
 > writes every metric, chart and saved model under `results/`. Fixed seed `42`;
-> deterministic behavior is covered by focused tests in `tests/test_core.py`.
+> every module is lint-checked with `ruff` (`python -m ruff check code/`).
 
 In the submitted zip, the Python files are directly under `code/`. From the
 extraction root, install with `pip install -r code/requirements.txt`, place the
@@ -206,7 +205,7 @@ at 15,759 false alarms.
 
 Overlap-free sensitivity (73,791 rows kept after removing the 8,541 test
 rows whose feature vector also appears in train): RF acc 86.6% / F1 88.4%;
-fusion 84.6% / 86.9%; DT 84.5% / 86.7% — ranking unchanged.
+fusion 84.6% / 86.9%; DT 84.4% / 86.7% — ranking unchanged.
 
 Multiclass (10 classes, macro-F1): best macro-F1 Decision Tree 0.488;
 best accuracy Random Forest 0.762; the committee does **not** beat the
