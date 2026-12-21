@@ -156,13 +156,3 @@ does **not** beat the best single model on rare families — stated honestly.
 | Feature drivers | `results/tables/*importance*.csv`, `lr_coefficients.csv` | `code/explain.py` |
 | Figures | `results/charts/`, `submission/figures/` | `code/charts.py`, `code/make_report_figures.py` |
 
-## AI use declaration
-
-| Tool | Files | Purpose |
-|---|---|---|
-| Devin (Cognition) | `code/` | Code structure, the desktop GUI, comments, testing and debugging |
-| Factory Droid | `code/` | Same scope: code organisation, GUI styling, testing/debugging, `launch_gui.bat`, minor repo tidy-up |
-
-The report, slides and this README were written by the team. AI tools assisted
-with the Python code only. Every member must be able to explain any line of
-`code/` at the viva, and the signed `AI_declaration.pdf` must match this table.
