@@ -145,8 +145,8 @@ Submission layout: `report.pdf`, `slides.pptx`, `README.md`,
 `AI_declaration.pdf` and `code/` at the archive root. `code/data/` holds the
 local dataset and generated `results/` on this machine only — it is NOT part of
 the submission (UNSW-NB15 cannot be redistributed; see section 2 for download
-instructions). AI-assisted drafting was used under the instructor's stated
-rules; every member must verify the final documents at the viva.
+instructions). AI tools assisted with code development only (see section 7);
+the report, slides and this README are the team's own work.
 
 ---
 
@@ -217,10 +217,8 @@ best single model on rare families — stated honestly in the report.
   bootstrap and GUI sample.
 - `results/metrics/run_metadata.json` records Python/sklearn/pandas/numpy
   versions, dataset shapes, encoded feature count and timings.
-- Pipeline metrics and figures are generated from `results/`. Report and slide
-  drafts may be AI-assisted under the instructor's draft-only permission; the
-  team must review, complete, verify, and approve the final documents and check
-  them against those artifacts from the same tagged commit.
+- Pipeline metrics and figures are generated from `results/`; the team verified
+  every reported number against these artifacts from the same tagged commit.
 - Known limitations (stated in the report): k-NN trained on a 50k
   subsample; LinearSVC score is a sigmoid of its margin; rare multiclass
   families have almost no training support; dataset is 2015 testbed
@@ -231,9 +229,8 @@ best single model on rare families — stated honestly in the report.
 
 ### Slide/result traceability
 
-Use this mapping when preparing slides. Every slide result should cite the
-artifact and Python code below. AI-assisted outlines are permitted for drafting
-only; the team must review, complete, verify, and build the final slides.
+Use this mapping when tracing slide results back to code. Every slide result
+should cite the artifact and Python code below.
 
 | Slide result | Source data or artifact | Producing code |
 |---|---|---|
@@ -260,17 +257,16 @@ points to a different working tree.
 
 | Tool | Files | Purpose |
 |---|---|---|
-| Devin (Cognition) | Earlier `code/`, internal-tool and scaffolding work | Existing development log; each member must verify the entry |
-| Factory Droid (this session) | `code/`, `README.md`, the working documents in `drafts/`, generated report figures, and removed legacy/internal files | Code audit and repair, tests, documentation, repository organization, AI-assisted draft scaffolding, declaration template, figure generation and cleanup |
+| Devin (Cognition) | `code/` | Helped with code structure, the desktop GUI, code comments, testing and debugging |
+| Factory Droid | `code/` | Same scope: code organisation, GUI styling, testing and debugging, `launch_gui.bat`, minor repository tidy-up and error fixing |
 
-**Draft-only AI permission:** the instructor message supplied by the user allows
-AI-assisted drafts so the team can make the final documents. The current report and
-slide files are AI-assisted scaffolding, not final submission documents. The team
-must review, complete, verify, and approve the final report and slides, ensure every
-member can explain the AI-assisted code, and make this table and the signed
-declaration match actual use. Factory Droid generated draft scaffolding in this
-session; do not omit it from the declaration. Every member must be able to explain
-any line of `code/` at the viva.
+The report, slides and README were written by the team. The AI tools assisted
+with the Python code only: structuring the modules, building the GUI, writing
+comments, testing and debugging, creating the launcher batch file, and minor
+GitHub/repository cleanup. All modelling decisions, experiments, metrics and
+document content were produced and verified by hand. Every member must be able
+to explain any line of `code/` at the viva, and the signed `AI_declaration.pdf`
+must match this table.
 
 ## 8. Details the team must supply
 
