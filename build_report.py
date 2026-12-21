@@ -291,10 +291,10 @@ make_table(
     [
         ["Logistic Regression (0.56)", "81.3%", "76.0%", "96.5%", "85.0%", "0.955", num(m("Logistic Regression", "FN")), num(m("Logistic Regression", "FP"))],
         ["k-NN k=5 (0.21)", "82.1%", "75.9%", "98.9%", "85.9%", "0.930", num(m("k-NN (k=5)", "FN")), num(m("k-NN (k=5)", "FP"))],
-        ["Linear SVM (0.54)", "81.3%", "75.9%", "96.8%", "85.0%", "0.954", num(m("Linear SVM", "FN")), num(m("Linear SVM", "FP"))],
-        ["Decision Tree (0.41)", "85.4%", "79.8%", "98.4%", "88.2%", "0.974", num(m("Decision Tree", "FN")), num(m("Decision Tree", "FP"))],
+        ["Linear SVM (0.54)", "81.3%", "75.8%", "96.8%", "85.0%", "0.954", num(m("Linear SVM", "FN")), num(m("Linear SVM", "FP"))],
+        ["Decision Tree (0.41)", "85.4%", "79.8%", "98.4%", "88.1%", "0.974", num(m("Decision Tree", "FN")), num(m("Decision Tree", "FP"))],
         ["Random Forest (0.53)", "87.4%", "82.1%", "98.5%", "89.6%", "0.982", num(m("Random Forest", "FN")), num(m("Random Forest", "FP"))],
-        ["Score Fusion (0.55)", "85.7%", "80.1%", "98.3%", "88.3%", "0.977", num(m("Score Fusion (avg)", "FN")), num(m("Score Fusion (avg)", "FP"))],
+        ["Score Fusion (0.55)", "85.6%", "80.1%", "98.3%", "88.3%", "0.977", num(m("Score Fusion (avg)", "FN")), num(m("Score Fusion (avg)", "FP"))],
         ["Majority Voting (3/5)", "82.6%", "76.3%", "99.1%", "86.2%", "n/a", num(m("Majority Voting (3/5)", "FN")), num(m("Majority Voting (3/5)", "FP"))],
     ],
     font=8.5,
@@ -325,8 +325,8 @@ para(
     doc,
     "At threshold 0.53, RF missed 687 of 45,332 attacks (1.5%) and raised 9,708 false alarms on 37,000 normal "
     "flows (26.2% flagged). Errors concentrate in Fuzzers: 634 of 6,062 missed (family recall 89.5%, the "
-    "worst), versus ≤0.5% for Exploits, DoS, Reconnaissance and Shellcode; Analysis, Backdoor, Generic and "
-    "Worms had zero misses. For a SOC the residual risk sits in one family that looks benign to the model. Top "
+    "worst), versus ≤0.4% for Exploits, DoS and Reconnaissance and only 2 misses for Shellcode; Analysis, "
+    "Backdoor, Generic and Worms had zero misses. For a SOC the residual risk sits in one family that looks benign to the model. Top "
     "features by RF importance and permutation analysis: sttl, dload, ct_state_ttl, rate, dttl, synack, "
     "sbytes, ct_dst_src_ltm — mostly flow volume/duration statistics.",
 )
@@ -336,8 +336,8 @@ para(
     "We also trained the same five models for 10-class attack-family classification on the same fit split "
     "(averaging convention: macro-F1, which weights every class equally regardless of support). On the locked "
     "test set, Decision Tree has the best macro-F1 (0.488; accuracy 75.3%) and Random Forest the best accuracy "
-    "(76.2%); fusion reaches 0.439 and voting 0.411 — the committee does not beat the best single model on rare "
-    "families (Worms: 130 fit rows, Shellcode: 1,133). Binary detection is the deployed task; multiclass is "
+    "(76.2%); fusion reaches 0.438 and voting 0.411 — the committee does not beat the best single model on rare "
+    "families (Worms: 102 fit rows, Shellcode: 908). Binary detection is the deployed task; multiclass is "
     "exploratory.",
 )
 
