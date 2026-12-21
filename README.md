@@ -1,114 +1,56 @@
-# Network Intrusion Detection with Machine Learning — UNSW-NB15
+# Network Intrusion Detection on UNSW-NB15
 
-**Team Masters** — Adham Sobhy (lead), Maged, Yassin Sameh, Yassin Farrag
-Coursework project, Machine Learning from a Security Perspective.
+A supervised study on the official UNSW-NB15 benchmark: five classifiers,
+a majority-voting committee, score-level fusion with a validation-tuned
+threshold, explainability, error analysis and a 10-class attack-family
+extension. Team Masters: Adham Sobhy (lead), Mohamed Maged, Yassin Sameh,
+Yassin Farrag.
 
-A supervised intrusion-detection study on the official UNSW-NB15 benchmark
-split: five classifiers, a majority-voting committee, score-level fusion
-with a validation-tuned threshold, explainable AI, error analysis and a
-ten-class multiclass extension (nine attack categories plus Normal).
-
----
-
-## 1. Quick start
+## Quick start
 
 ```bash
 pip install -r code/requirements.txt   # once (Python 3.13.1)
-python code/pipeline.py              # main experiment and reported metrics
+python code/pipeline.py              # reproduces every reported number (~25 min)
 python code/demo.py                  # live committee demo on real test flows
-python code/errors.py                # error breakdown by family / vote band
-python code/gui.py                   # desktop app (everything from one window)
+python code/errors.py                # missed attacks / false alarms by family
+python code/gui.py                   # desktop app (or double-click launch_gui.bat)
 ```
 
-Or double-click **`launch_gui.bat`** to open the desktop app.
+`python code/pipeline.py` is the one command that reproduces the main
+result: it trains the committee, tunes thresholds on a validation split,
+scores the locked test set once, and writes metrics, tables, charts and
+saved models under `results/`.
 
 ### Desktop app
 
-`python code/gui.py` (or `launch_gui.bat`) opens a PySide6 Qt console with:
+`python code/gui.py` opens a PySide6 console with a dashboard (KPIs, model
+comparison, decision workflow), an Analyze Flow page (enter one row, see all
+five model scores/votes and both verdicts), My CSVs (run the same pipeline on
+your own train/test files), plus Charts, Tables, Error Analysis,
+Explainability and a Run Pipeline page with live stage progress.
 
-- **Dashboard** - a focused hierarchy of fusion/voting KPIs, one live model
-  comparison chart, the decision workflow, run context and explicit shortcuts
-  to every other page. Every other page has a **Dashboard** back button.
-- **Analyze Flow** - one-based row entry, one unbiased **Random row** button,
-  all five model scores and votes, separate 3/5 majority and score-fusion
-  verdicts, and immediate ground-truth/correctness feedback. A single row is
-  correct or wrong; the dataset-level percentage error rate is on Error Analysis.
-- **My CSVs** - choose your own train/test CSVs, train the same five-model
-  committee, tune on a validation split, and analyze/chart your files. Model
-  metrics, stage progress and run output remain visible across navigation. The
-  run is mirrored to `results/user_run/`.
-- **Charts** - an explicit **Generate chart** action builds figures from the
-  active session's CSV rows and fitted scores; no saved PNG previews are
-  loaded.
-- **Tables** - native, searchable and sortable Qt tables for active-run
-  metrics, metadata and test rows.
-- **Error Analysis** - missed attacks/false alarms by family, vote bands,
-  operating points, bootstrap CIs, dataset-level error rate, analyst guidance
-  and failed-flow triage. Each table is labeled as a saved artifact or an
-  on-demand calculation; triage rows reopen at their stable test-row index.
-- **Explainability** - global RF/permutation/LR views plus per-flow permutation
-  explanations for the fused committee, with the same row and ground-truth controls.
-- **Run Pipeline** - a visual stage tracker with background execution and a
-  persistent technical log. Results remain until you clear the displayed run
-  result or start another run; clearing does not delete saved artifacts.
+## Data
 
-There is no separate About page: the dashboard carries the project context and
-the run page carries provenance.
-
-> **One command reproduces the main result:** `python code/pipeline.py`
-> trains the committee, tunes the threshold on validation data, evaluates on
-> the locked test set without using test labels for threshold selection, and
-> writes every metric, chart and saved model under `results/`. Fixed seed `42`;
-> every module is lint-checked with `ruff` (`python -m ruff check code/`).
-
-In the submitted zip, the Python files are directly under `code/`. From the
-extraction root, install with `pip install -r code/requirements.txt`, place the
-CSVs in `data/Training and Testing Sets/`, and run `python code/pipeline.py`.
-The repository command above is used when working directly in `code/`.
-Expected pipeline outputs include `results/metrics/metrics_summary.json`,
-`threshold_tuning.json`, `error_analysis.json`, `multiclass_summary.json`,
-the CSV tables under `results/tables/`, figures under `results/charts/`, and
-`results/models/committee_meta.joblib`. The demo prints 12 sampled flows with
-separate majority-vote and score-fusion outcomes.
-
-### Required submission layout
-
-The zip must contain exactly the top-level files `report.pdf` (maximum four
-pages), `slides.pptx`, `README.md`, and a signed `AI_declaration.pdf`, plus
-`code/` containing the Python `.py` files and `requirements.txt`. Do not include
-notebooks or a nested zip. `code/data/` is optional only when the dataset may be
-redistributed and the zip size limit permits it; otherwise omit it and use the
-download instructions in section 2. The report, slides, code, and README must
-all come from the same tagged commit.
-
----
-
-## 2. Data
-
-Source: the official **UNSW-NB15** release by UNSW Canberra
-(<https://research.unsw.edu.au/projects/unsw-nb15-dataset>).
-The CSVs are **not** in this repository (too large for git). Place them in
-`data/Training and Testing Sets/`. Each CSV has 45 columns: `id`, `attack_cat`,
-`label`, and 42 model inputs (3 categorical and 39 numeric features):
+Source: the official UNSW-NB15 release
+(<https://research.unsw.edu.au/projects/unsw-nb15-dataset>). The CSVs are too
+large for git, so they are not in the repo — download them and place them in
+`data/Training and Testing Sets/`:
 
 | File | Rows | Role |
 |---|---|---|
 | `UNSW_NB15_training-set.csv` | 175,341 | training partition |
 | `UNSW_NB15_testing-set.csv` | 82,332 | locked test partition |
 
-Task: binary classification, **positive class = attack** (`label` = 1).
-Secondary: `attack_cat` multiclass extension (10 classes).
+Each CSV has 45 columns: `id`, `attack_cat`, `label`, and 42 model inputs
+(3 categorical: proto, service, state; 39 numeric). Task: binary
+classification, **positive class = attack** (`label` = 1). `attack_cat` gives
+the 10-class multiclass extension.
 
-**Known split limitation:** this official release is not perfectly disjoint.
-The loader measures 1,302 shared model-feature rows (1.58% of the test set),
-including 940 fully identical rows. It reports both counts and guards against
-accidentally replaced files. Custom CSV runs reject cross-split feature
-duplicates; only the two official files receive the documented exception.
-Do not describe the split as completely leakage-free in the report.
+**Known split limitation:** the official release is not perfectly disjoint —
+1,302 feature vectors appear in both files, touching 8,541 test rows (10.4%).
+We disclose this and also report overlap-free metrics (section below).
 
----
-
-## 3. Folder guide
+## Folder guide
 
 ```
 ├── code/                  all Python source (flat modules, import each other)
@@ -119,8 +61,8 @@ Do not describe the split as completely leakage-free in the report.
 │   ├── train.py          fitting with the k-NN practicality cap
 │   ├── metrics.py        binary + multiclass metric definitions
 │   ├── evaluate.py       train + score the test set once
-│   ├── ensembles.py      majority voting (3/5) + score fusion
-│   ├── tuning.py         validation-only threshold/model selection + bootstrap CI
+│   ├── ensembles.py      majority voting (3/5) + score fusion + vote helpers
+│   ├── tuning.py         validation-only threshold selection + bootstrap CI
 │   ├── explain.py        RF importance, permutation importance, LR coefficients
 │   ├── multiclass.py     attack_cat extension (10 classes)
 │   ├── committee.py      save/load the trained committee for the demo
@@ -136,50 +78,33 @@ Do not describe the split as completely leakage-free in the report.
 │   └── requirements.txt  pinned dependencies
 ├── results/              generated outputs (gitignored, reproducible)
 │   ├── charts/  tables/  metrics/  models/
-├── data/                 dataset CSVs (gitignored - see section 2)
+├── data/                 dataset CSVs (gitignored - see Data section)
 ├── .gitignore
 └── README.md
 ```
 
-Submission layout: `report.pdf`, `slides.pptx`, `README.md`,
-`AI_declaration.pdf` and `code/` at the archive root. `code/data/` holds the
-local dataset and generated `results/` on this machine only — it is NOT part of
-the submission (UNSW-NB15 cannot be redistributed; see section 2 for download
-instructions). AI tools assisted with code development only (see section 7);
-the report, slides and this README are the team's own work.
+## What the pipeline does
 
----
-
-## 4. What the pipeline does
-
-1. Loads the official train/test split (175,341 / 82,332 rows) with asserts.
+1. Loads the official train/test split with asserts on row counts, binary
+   labels, missing values and schema.
 2. Splits train stratified into **fit (80%, 140,272 rows)** and
-   **validation (20%, 35,069 rows)** BEFORE anything is fitted.
-3. Fits one-hot encoding (proto, service, state) and standardisation
-   **on the fit split only**, then applies them to validation and test.
-   The official split's known row overlap is disclosed in section 2.
-4. Trains five classifiers on the fit split: Logistic Regression, k-NN,
-   Linear SVM, Decision Tree, Random Forest.
-5. **Validation-only selection** — every model's threshold (F1-maximising
-   grid sweep), the fusion threshold, and the final detector choice are
-   frozen on validation; the test set is scored exactly once afterwards.
-6. **Majority voting** (≥3 of 5) and **score fusion** (mean of the five
-   attack scores) are evaluated as committee alternatives.
-7. **Overlap-free sensitivity** — test metrics are recomputed with the
-   8,541 rows whose feature vector also appears in train removed.
-8. **Explainability** — RF importance, permutation importance, LR
-   coefficients; **error analysis** by attack family.
-9. **Multiclass extension** — the same five models on `attack_cat`,
-   trained on the same fit split.
-10. Saves the committee to `results/models/` for the live demo and
-    exports every chart/metric under `results/`.
+   **validation (20%, 35,069 rows)** before anything is fitted.
+3. Fits one-hot encoding (proto, service, state) and standardisation on the
+   fit split only, then applies them to validation and test — no leakage.
+4. Trains five classifiers: Logistic Regression, k-NN (k=5), Linear SVM,
+   Decision Tree, Random Forest.
+5. Tunes every threshold on validation (F1-maximising grid 0.05–0.95) and
+   freezes the detector choice; the test set is scored exactly once after.
+6. Evaluates majority voting (≥3 of 5) and score fusion (mean of the five
+   attack scores) as committee alternatives.
+7. Recomputes test metrics with the 8,541 overlapping rows removed.
+8. Runs explainability (RF importance, permutation importance, LR
+   coefficients) and error analysis by attack family.
+9. Extends all five models to the 10-class `attack_cat` task.
+10. Saves the committee to `results/models/` for the demo and GUI.
 
----
+## Headline results (locked test set, thresholds frozen on validation)
 
-## 5. Headline results (official test set, thresholds frozen on validation)
-
-Every detector below uses the threshold chosen on the 35,069-row
-validation split; the test set was scored once, after selection froze.
 FN/FP are raw counts on 82,332 test flows (45,332 attacks / 37,000 normal).
 
 | Detector (threshold) | Accuracy | Precision | Recall | F1 | ROC-AUC | FN | FP |
@@ -193,77 +118,51 @@ FN/FP are raw counts on 82,332 test flows (45,332 attacks / 37,000 normal).
 | Majority Voting (3/5) | 82.6% | 76.3% | 99.1% | 86.2% | – | 425 | 13,938 |
 
 **Selected on validation: Random Forest @ 0.53** (val F1 0.9709 vs fusion
-0.9660, DT 0.9632). RF beats fusion on every test metric; the committee's
-value is the operating-point choice, not accuracy. Bootstrap 95% F1 CI at
-the selected point: 89.4–89.8%.
+0.9660). RF beats fusion on every test metric — the committee's value is the
+tunable operating point, not raw accuracy. Bootstrap 95% F1 CI: 89.4–89.8%.
 
-Operating-point alternatives (fusion score, thresholds from validation):
-0.50 → recall 99.0% / F1 87.1%; 0.55 → recall 98.3% / F1 88.3%;
-safety-first 0.16 (precision ≥ 0.80 on validation) → recall 99.99%
-(3 missed attacks on this test set — not a guarantee on new traffic)
-at 15,759 false alarms.
+Operating-point alternatives on the fusion score: 0.50 → recall 99.0%;
+0.55 → recall 98.3%; safety-first 0.16 (precision ≥ 0.80 on validation) →
+recall 99.99% (3 missed attacks here — not a guarantee on new traffic) at
+15,759 false alarms.
 
-Overlap-free sensitivity (73,791 rows kept after removing the 8,541 test
-rows whose feature vector also appears in train): RF acc 86.6% / F1 88.4%;
-fusion 84.6% / 86.9%; DT 84.4% / 86.7% — ranking unchanged.
+Overlap-free check (73,791 rows kept): RF F1 88.4% / recall 98.2% — the
+ranking does not change.
 
-Multiclass (10 classes, macro-F1): best macro-F1 Decision Tree 0.488;
-best accuracy Random Forest 0.762; the committee does **not** beat the
-best single model on rare families — stated honestly in the report.
+Multiclass (10 classes, macro-F1): best is Decision Tree 0.488; the committee
+does **not** beat the best single model on rare families — stated honestly.
 
-## 6. Reproducibility
+## Reproducibility
 
-- Fixed seed `42` (`code/config.py`) for every split, randomized model, subsample,
-  bootstrap and GUI sample.
+- Fixed seed `42` (`code/config.py`) for every split, model, subsample and
+  bootstrap.
 - `results/metrics/run_metadata.json` records Python/sklearn/pandas/numpy
-  versions, dataset shapes, encoded feature count and timings.
-- Pipeline metrics and figures are generated from `results/`; the team verified
-  every reported number against these artifacts from the same tagged commit.
-- Known limitations (stated in the report): k-NN trained on a 50k
-  subsample; LinearSVC score is a sigmoid of its margin; rare multiclass
-  families have almost no training support; dataset is 2015 testbed
-  traffic; the official train/test partitions contain the overlap documented
-  in section 2.
-
----
+  versions, dataset shapes and timings.
+- Every reported number was verified against the JSON/CSV artifacts produced
+  by `python code/pipeline.py` from the tagged commit.
+- Known limitations: k-NN trained on a 50k-row subsample; LinearSVC score is
+  a sigmoid of its margin, not a probability; rare multiclass families have
+  almost no training support; 2015 testbed traffic, not a live network; the
+  official split overlap described above.
 
 ### Slide/result traceability
 
-Use this mapping when tracing slide results back to code. Every slide result
-should cite the artifact and Python code below.
-
-| Slide result | Source data or artifact | Producing code |
+| Slide result | Artifact | Producing code |
 |---|---|---|
 | Dataset and schema | `data/Training and Testing Sets/*.csv` | `code/data.py`, `code/features.py` |
-| Model metrics, ROC and PR | `results/metrics/metrics_summary.json` | `code/evaluate.py`, `code/metrics.py`, `code/ensembles.py` |
+| Model metrics, ROC, PR | `results/metrics/metrics_summary.json` | `code/evaluate.py`, `code/metrics.py`, `code/ensembles.py` |
 | Threshold and reliability | `results/metrics/threshold_tuning.json` | `code/tuning.py` |
-| Errors and analyst impact | `results/metrics/error_analysis.json`, `results/tables/error_by_family.csv` | `code/errors.py` |
-| Learned feature importance | `results/tables/rf_feature_importance.csv`, `results/tables/permutation_importance.csv`, `results/tables/lr_coefficients.csv` | `code/explain.py` |
-| Pipeline figures | `results/charts/` | `code/charts.py` |
-| Report confusion matrix and PR curve | Regenerate with `python code/make_report_figures.py` | `code/make_report_figures.py` |
+| Errors and analyst impact | `results/metrics/error_analysis.json` | `code/errors.py` |
+| Feature drivers | `results/tables/*importance*.csv`, `lr_coefficients.csv` | `code/explain.py` |
+| Figures | `results/charts/`, `submission/figures/` | `code/charts.py`, `code/make_report_figures.py` |
 
-Reproduce the main artifacts with `python code/pipeline.py`, then generate the
-report figures with `python code/make_report_figures.py`.
-
-### Tagged submission
-
-After the final report, slides, code, and README are ready, commit them together,
-tag the submitted commit as **submission**, push the commit and tag to GitHub,
-and put that tag link in the report. The report, slides, code, repository, and
-README must all come from that same tagged commit. Do not submit a tag that
-points to a different working tree.
-
-## 7. AI use declaration
+## AI use declaration
 
 | Tool | Files | Purpose |
 |---|---|---|
-| Devin (Cognition) | `code/` | Helped with code structure, the desktop GUI, code comments, testing and debugging |
-| Factory Droid | `code/` | Same scope: code organisation, GUI styling, testing and debugging, `launch_gui.bat`, minor repository tidy-up and error fixing |
+| Devin (Cognition) | `code/` | Code structure, the desktop GUI, comments, testing and debugging |
+| Factory Droid | `code/` | Same scope: code organisation, GUI styling, testing/debugging, `launch_gui.bat`, minor repo tidy-up |
 
-The report, slides and README were written by the team. The AI tools assisted
-with the Python code only: structuring the modules, building the GUI, writing
-comments, testing and debugging, creating the launcher batch file, and minor
-GitHub/repository cleanup. All modelling decisions, experiments, metrics and
-document content were produced and verified by hand. Every member must be able
-to explain any line of `code/` at the viva, and the signed `AI_declaration.pdf`
-must match this table.
+The report, slides and this README were written by the team. AI tools assisted
+with the Python code only. Every member must be able to explain any line of
+`code/` at the viva, and the signed `AI_declaration.pdf` must match this table.
