@@ -30,6 +30,10 @@ drafts/
 *.pptx
 *.pdf
 
+# Notebooks (submission is .py only)
+*.ipynb
+*.ipynb_checkpoints/
+
 # OS / editor noise
 Thumbs.db
 Desktop.ini
