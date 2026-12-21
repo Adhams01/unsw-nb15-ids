@@ -325,8 +325,8 @@ para(
     doc,
     "At threshold 0.53, RF missed 687 of 45,332 attacks (1.5%) and raised 9,708 false alarms on 37,000 normal "
     "flows (26.2% of normal traffic flagged). Errors concentrate in Fuzzers: 634 of 6,062 missed (10.5% of that "
-    "family; family recall 89.5%), versus ≤0.4% missed for Exploits, DoS and Reconnaissance; Analysis, Backdoor, "
-    "Generic, Shellcode and Worms had zero misses. For a SOC the residual risk is concentrated in one family — "
+    "family; family recall 89.5%), versus ≤0.5% missed for Exploits, DoS, Reconnaissance and Shellcode; "
+    "Analysis, Backdoor, Generic and Worms had zero misses. For a SOC the residual risk is concentrated in one family — "
     "Fuzzers look most like benign traffic to the model. Top features by RF importance and permutation analysis: "
     "sttl, dload, ct_state_ttl, rate, dttl, synack, sbytes, ct_dst_src_ltm — mostly flow volume/duration "
     "statistics, consistent with flow-level detection.",
