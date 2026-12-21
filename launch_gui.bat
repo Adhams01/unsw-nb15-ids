@@ -9,7 +9,7 @@ python code\gui.py
 if errorlevel 1 (
     echo.
     echo [!] Could not start the app.
-    echo     Install dependencies with: pip install -r requirements.txt
+    echo     Install dependencies with: pip install -r code\requirements.txt
     echo.
     pause
 )

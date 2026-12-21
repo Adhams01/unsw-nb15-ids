@@ -13,7 +13,7 @@ ten-class multiclass extension (nine attack categories plus Normal).
 ## 1. Quick start
 
 ```bash
-pip install -r requirements.txt     # once (Python 3.13.1)
+pip install -r code/requirements.txt   # once (Python 3.13.1)
 python code/pipeline.py              # main experiment and reported metrics
 python code/demo.py                  # live committee demo on real test flows
 python code/errors.py                # error breakdown by family / vote band
@@ -132,11 +132,11 @@ Do not describe the split as completely leakage-free in the report.
 │   ├── gui_widgets.py    Qt theme, cards, tables and chart widgets
 │   ├── gui_charts.py     on-demand matplotlib figures for the console
 │   ├── gui_session.py    project/custom data session, scoring, explanations
-│   └── pipeline.py       main() - runs every stage in order
+│   ├── pipeline.py       main() - runs every stage in order
+│   └── requirements.txt  pinned dependencies
 ├── results/              generated outputs (gitignored, reproducible)
 │   ├── charts/  tables/  metrics/  models/
 ├── data/                 dataset CSVs (gitignored - see section 2)
-├── requirements.txt      pinned dependencies
 ├── .gitignore
 └── README.md
 ```
@@ -267,15 +267,3 @@ GitHub/repository cleanup. All modelling decisions, experiments, metrics and
 document content were produced and verified by hand. Every member must be able
 to explain any line of `code/` at the viva, and the signed `AI_declaration.pdf`
 must match this table.
-
-## 8. Details the team must supply
-
-The brief contains fields that were not provided. Do not invent them:
-
-- Group number, final project title, and the exact `GroupNN_ProjectTitle.zip` name.
-- Late-submission penalty, zip size limit, dataset size limit, and course-template details.
-- Instructor GitHub username and confirmation of collaborator access.
-- Dataset redistribution permission and the final decision about `code/data/`.
-- Final commit/tag URL, member names/IDs/contributions, related-work indexing evidence,
-  actual AI-tool use, and every member's signature.
-- Confirmation that each member presents and answers individual viva questions.
