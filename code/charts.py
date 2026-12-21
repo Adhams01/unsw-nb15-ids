@@ -133,10 +133,12 @@ def roc_curves(models, scores_test, fused_score, y_test):
 def feature_importance(rf_importance):
     """Top-15 Random Forest feature importances, strongest bar on top."""
     _style()
-    fig, ax = plt.subplots(figsize=(9, 7))
+    fig, ax = plt.subplots(figsize=(11, 8.5))
     top = rf_importance.head(15).iloc[::-1]
     ax.barh([n.split("__", 1)[-1] for n in top.index], top.values, color="#3fb1e8")
-    ax.set_title("Top 15 features - Random Forest importance")
+    ax.tick_params(axis="y", labelsize=14)
+    ax.tick_params(axis="x", labelsize=12)
+    ax.set_title("Top 15 features - Random Forest importance", fontsize=16)
     ax.set_xlabel("Importance")
     ax.grid(axis="x", alpha=0.2)
     _save(fig, "feature_importance.png")
@@ -145,7 +147,7 @@ def feature_importance(rf_importance):
 def vote_agreement(agreement, y_test):
     """How many models voted 'attack' for normal vs attack records."""
     _style()
-    fig, ax = plt.subplots(figsize=(9, 5))
+    fig, ax = plt.subplots(figsize=(10, 7))
     ax.hist(
         agreement[y_test.values == 0],
         bins=np.arange(7) - 0.5,
@@ -161,10 +163,11 @@ def vote_agreement(agreement, y_test):
         color="#e35d6a",
     )
     ax.set_xticks(range(6))
+    ax.tick_params(labelsize=13)
     ax.set_xlabel("Number of models voting 'attack' (out of 5)")
     ax.set_ylabel("Records")
-    ax.set_title("Majority-vote agreement: how often models agree")
-    ax.legend(facecolor=DARK)
+    ax.set_title("Majority-vote agreement: how often models agree", fontsize=15)
+    ax.legend(facecolor=DARK, fontsize=12)
     ax.grid(axis="y", alpha=0.2)
     _save(fig, "vote_agreement.png")
 
