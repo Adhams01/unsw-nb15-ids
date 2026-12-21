@@ -40,3 +40,7 @@ Desktop.ini
 ~$*
 *.tmp
 NUL
+
+# Zip-staging folder (built locally for Canvas upload)
+Group*/
+
