@@ -131,14 +131,14 @@ def roc_curves(models, scores_test, fused_score, y_test):
 
 
 def feature_importance(rf_importance):
-    """Top-15 Random Forest feature importances, strongest bar on top."""
+    """Top-12 Random Forest feature importances, strongest bar on top."""
     _style()
     fig, ax = plt.subplots(figsize=(11, 8.5))
-    top = rf_importance.head(15).iloc[::-1]
+    top = rf_importance.head(12).iloc[::-1]
     ax.barh([n.split("__", 1)[-1] for n in top.index], top.values, color="#3fb1e8")
-    ax.tick_params(axis="y", labelsize=14)
-    ax.tick_params(axis="x", labelsize=12)
-    ax.set_title("Top 15 features - Random Forest importance", fontsize=16)
+    ax.tick_params(axis="y", labelsize=16)
+    ax.tick_params(axis="x", labelsize=13)
+    ax.set_title("Top 12 features - Random Forest importance", fontsize=17)
     ax.set_xlabel("Importance")
     ax.grid(axis="x", alpha=0.2)
     _save(fig, "feature_importance.png")
