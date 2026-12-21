@@ -69,7 +69,7 @@ def model_comparison(results, order):
         )
     ax.set_xticks(x)
     ax.set_xticklabels(order, rotation=25, ha="right")
-    ax.set_ylim(0.8, 1.0)  # zoomed: every model is above 0.8
+    ax.set_ylim(0.70, 1.0)  # full metric range: precision dips to ~0.76
     ax.set_ylabel("Score")
     ax.set_title("Model comparison on the held-out test set")
     ax.legend(facecolor=DARK)
